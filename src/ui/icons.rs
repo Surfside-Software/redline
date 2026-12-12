@@ -39,6 +39,8 @@ glyph!(
     MARKER,
     "m8 17-3 3h5l.5-.5M7 15l1-4 9-9 5 5-9 9-4 1ZM10 9l5 5M15 21h6"
 );
+glyph!(SELECT, "M4 3l16 11-7 1 4 6-3 1-4-6-5 5Z");
+glyph!(STACK, "M4 2h16v8H4ZM4 14h16v8H4Z");
 glyph!(ARROW, "M4 20 20 4M7 4h13v13");
 glyph!(BOX, "M5 5h14q2 0 2 2v10q0 2-2 2H5q-2 0-2-2V7q0-2 2-2Z");
 glyph!(OVAL, "M21.5 12a9.5 7.6 0 1 1-19 0 9.5 7.6 0 1 1 19 0Z");
@@ -97,6 +99,7 @@ glyph!(
 
 pub fn tool(t: Tool) -> &'static Icon {
     match t {
+        Tool::Select => &SELECT,
         Tool::Pan => &HAND,
         Tool::Pointer => &LASER,
         Tool::Pen => &PEN,

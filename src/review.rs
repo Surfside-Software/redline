@@ -16,6 +16,10 @@ pub struct Layer {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct Board {
     pub active_page: usize,
+    #[serde(default)]
+    pub single_page: bool,
+    #[serde(skip)]
+    pub hidden: bool,
     pub layers: Vec<Layer>,
     #[serde(skip)]
     pub cursor: Option<Point>,
@@ -25,6 +29,8 @@ impl Board {
     pub fn new(sheets: &[Sheet]) -> Self {
         Self {
             active_page: 1,
+            single_page: false,
+            hidden: false,
             layers: sheets
                 .iter()
                 .map(|s| Layer {
@@ -63,6 +69,13 @@ impl Board {
         let layer = &mut self.layers[page - 1];
         match change {
             Change::Visit => self.cursor = None,
+            Change::SinglePage(single) => self.single_page = *single,
+            Change::HideMarks(hidden) => self.hidden = *hidden,
+            Change::Replace(mark) => {
+                if let Some(m) = layer.marks.iter_mut().find(|m| m.id == mark.id) {
+                    *m = mark.clone();
+                }
+            }
             Change::View(v) => {
                 self.cursor = None;
                 layer.view = *v;
@@ -73,8 +86,11 @@ impl Board {
                 self.cursor = None;
                 layer.marks.insert(*index, mark.clone());
             }
-            Change::Draw { at } => {
+            Change::Draw { at, straight } => {
                 if let Some(mark) = layer.marks.last_mut() {
+                    if *straight {
+                        mark.points.truncate(1);
+                    }
                     mark.extend(*at);
                 }
                 self.cursor = Some(*at);
@@ -101,10 +117,25 @@ pub enum Change {
     View(View),
     Pointer(Point),
     HidePointer,
-    Put { index: usize, mark: Mark },
-    Draw { at: Point },
-    Remove { id: u64 },
-    EditNote { id: u64, text: String },
+    Put {
+        index: usize,
+        mark: Mark,
+    },
+    Draw {
+        at: Point,
+        #[serde(default)]
+        straight: bool,
+    },
+    Replace(Mark),
+    SinglePage(bool),
+    HideMarks(bool),
+    Remove {
+        id: u64,
+    },
+    EditNote {
+        id: u64,
+        text: String,
+    },
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -197,10 +228,13 @@ impl<'a> Review<'a> {
 
 // A mutation and its exact inverse. The timeline records the actual changes, so replay
 // can undo marks already present at the start without the user's previous edit history.
+type Edit = Vec<(Change, Change)>;
+
 #[derive(Default)]
 pub struct History {
-    undo: Vec<(Change, Change)>,
-    redo: Vec<(Change, Change)>,
+    undo: Vec<Edit>,
+    redo: Vec<Edit>,
+    removals: Edit,
 }
 
 impl History {
@@ -210,41 +244,57 @@ impl History {
     pub fn can_redo(&self) -> bool {
         !self.redo.is_empty()
     }
+
+    fn push(&mut self, edit: Edit) {
+        if !edit.is_empty() {
+            self.redo.clear();
+            self.undo.push(edit);
+        }
+    }
     pub fn added(&mut self, index: usize, mark: Mark) {
-        self.redo.clear();
-        self.undo
-            .push((Change::Remove { id: mark.id }, Change::Put { mark, index }));
+        self.push(vec![(
+            Change::Remove { id: mark.id },
+            Change::Put { mark, index },
+        )]);
+    }
+    pub fn replaced(&mut self, before: Mark, after: Mark) {
+        self.push(vec![(Change::Replace(before), Change::Replace(after))]);
     }
     pub fn removed(&mut self, index: usize, mark: Mark) {
-        self.redo.clear();
-        self.undo.push((
-            Change::Put {
-                index,
-                mark: mark.clone(),
-            },
-            Change::Remove { id: mark.id },
-        ));
+        let id = mark.id;
+        self.removals
+            .push((Change::Put { index, mark }, Change::Remove { id }));
+    }
+    pub fn finish_removals(&mut self, cancel: bool) -> Vec<Change> {
+        let edit = std::mem::take(&mut self.removals);
+        if cancel {
+            return edit.into_iter().rev().map(|(undo, _)| undo).collect();
+        }
+        self.push(edit);
+        Vec::new()
     }
     pub fn note(&mut self, id: u64, before: String, after: String) {
-        self.redo.clear();
-        self.undo.push((
+        self.push(vec![(
             Change::EditNote { id, text: before },
             Change::EditNote { id, text: after },
-        ));
+        )]);
     }
-    pub fn step(&mut self, forward: bool) -> Option<Change> {
+    pub fn step(&mut self, forward: bool) -> Vec<Change> {
         let (from, to) = if forward {
             (&mut self.redo, &mut self.undo)
         } else {
             (&mut self.undo, &mut self.redo)
         };
-        let pair = from.pop()?;
-        let change = if forward {
-            pair.1.clone()
-        } else {
-            pair.0.clone()
+        let Some(edit) = from.pop() else {
+            return Vec::new();
         };
-        to.push(pair);
-        Some(change)
+        // Restore the last removed item first so each insertion index is valid.
+        let changes = if forward {
+            edit.iter().map(|(_, redo)| redo.clone()).collect()
+        } else {
+            edit.iter().rev().map(|(undo, _)| undo.clone()).collect()
+        };
+        to.push(edit);
+        changes
     }
 }

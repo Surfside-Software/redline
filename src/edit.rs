@@ -7,10 +7,14 @@ use crate::{
 };
 use rune::{Key, KeyEvent, Phase, PointerButton, TextEdit, Tx};
 
-#[derive(PartialEq, Copy, Clone)]
+#[derive(PartialEq)]
 pub enum Gesture {
     None,
-    Pan(View),
+    Pan {
+        start: crate::navigation::Location,
+        last: Point,
+    },
+    Edit(Box<crate::selection::Transform>),
     Draw,
     Laser,
     Erase,
@@ -22,12 +26,10 @@ impl State {
         if self.gesture != Gesture::None {
             return;
         }
-        if self.tool == Tool::Highlight && self.color == 2 {
-            self.color = 0;
-        }
-        if t == Tool::Highlight {
-            self.color = 2;
-        }
+        self.styles[self.tool as usize] = (self.color, self.width);
+        (self.color, self.width) = self.styles[t as usize];
+        self.selected = None;
+        self.hover_note = None;
         if self.tool == Tool::Pointer && self.doc.board.cursor.is_some() {
             self.change(Change::HidePointer);
         }
@@ -35,15 +37,33 @@ impl State {
     }
 
     pub fn undo(&mut self, forward: bool) {
-        if self.gesture == Gesture::None
-            && let Some(c) = self.history().step(forward)
-        {
-            self.change(c);
+        if self.gesture != Gesture::None {
+            return;
+        }
+        let changes = self.history().step(forward);
+        if !changes.is_empty() {
+            self.selected = None;
+            self.hover_note = None;
+            for change in changes {
+                self.change(change);
+            }
             self.save();
         }
     }
 
     pub fn remove(&mut self, id: u64) {
+        self.remove_one(id);
+        self.finish_erase(false);
+    }
+    fn finish_erase(&mut self, cancel: bool) {
+        for undo in self.history().finish_removals(cancel) {
+            self.change(undo);
+        }
+        if !cancel {
+            self.save();
+        }
+    }
+    fn remove_one(&mut self, id: u64) {
         if let Some((i, m)) = self
             .doc
             .board
@@ -54,6 +74,10 @@ impl State {
             .find(|(_, m)| m.id == id)
         {
             let mark = m.clone();
+            if self.selected == Some(id) {
+                self.selected = None;
+            }
+            self.hover_note = None;
             self.history().removed(i, mark);
             self.change(Change::Remove { id });
         }
@@ -70,53 +94,38 @@ impl State {
             .rev()
             .find(|m| m.hit(p, 6., projection))
         {
-            self.remove(m.id);
+            self.remove_one(m.id);
         }
     }
 
     pub fn clear(&mut self) {
         while let Some(m) = self.doc.board.page().marks.last() {
-            self.remove(m.id);
+            self.remove_one(m.id);
         }
-        self.save();
+        self.finish_erase(false);
         self.dismiss();
     }
 
-    pub fn fit(&mut self) {
-        if self.gesture == Gesture::None {
-            self.change(Change::View(View::fit(self.paper())));
-        }
-    }
-
-    pub fn zoom(&mut self, at: Point, factor: f32) {
-        if self.gesture != Gesture::None {
-            return;
-        }
-        let v = self.doc.board.page().view;
-        let new = v.zoom_at(self.projection(), at, factor);
-        if v != new {
-            self.change(Change::View(new));
-        }
-    }
-
-    pub fn zoom_center(&mut self, factor: f32) {
-        self.zoom(self.area.map(|v| v * 0.5), factor);
-    }
-
     pub fn locate(&mut self, page: usize, id: u64) {
-        self.visit(page);
-        if let Some(m) = self.doc.board.page().marks.iter().find(|m| m.id == id) {
+        if let Some(m) = self.doc.board.layers[page - 1]
+            .marks
+            .iter()
+            .find(|m| m.id == id)
+        {
             let [x0, y0, x1, y1] = m.bounds();
-            let size = self.paper();
+            let size = self.doc.plan.sheets[page - 1].size;
             let scale = View::fit(size).project(size, self.area).scale;
             let zoom = (self.area[0] / (x1 - x0).max(m.width * 24.))
                 .min(self.area[1] / (y1 - y0).max(m.width * 24.))
                 * 0.48
                 / scale;
-            self.change(Change::View(View {
-                center: [(x0 + x1) * 0.5, (y0 + y1) * 0.5],
-                zoom: zoom.clamp(1., 12.),
-            }));
+            self.focus_view(
+                page,
+                View {
+                    center: [(x0 + x1) * 0.5, (y0 + y1) * 0.5],
+                    zoom: zoom.clamp(1., 12.),
+                },
+            );
         }
     }
 
@@ -208,31 +217,44 @@ impl State {
         matches.into_iter().map(|(_, page)| page).collect()
     }
 
-    pub fn submit_jump(&mut self) {
+    pub fn submit_jump(&mut self, matched: bool) {
         if let Dialog::Jump(pos) = self.dialog
             && let Some(page) = self.sheet_matches().get(pos)
         {
             let page = *page;
             self.dismiss();
-            self.visit(page);
+            self.switch_page(page, matched);
         }
     }
 
     pub fn pointer(&mut self, p: Point) {
-        if (self.session.is_some() || self.tool == Tool::Pointer) && self.gesture == Gesture::None {
-            let proj = self.projection();
-            let at = proj.sheet(p);
-            if proj.inside(at) {
-                if self.doc.board.cursor != Some(at) {
-                    self.change(Change::Pointer(at));
-                }
-            } else {
-                self.leave();
+        if self.gesture != Gesture::None {
+            return;
+        }
+        let Some((i, proj)) = self.page_at(p) else {
+            self.leave();
+            return;
+        };
+        self.hover_note = if self.doc.board.hidden {
+            None
+        } else {
+            self.doc.board.layers[i]
+                .marks
+                .iter()
+                .rev()
+                .find(|m| !m.note.is_empty() && m.hit(proj.sheet(p), 4., proj))
+                .map(|m| (m.id, p))
+        };
+        if self.session.is_some() || self.tool == Tool::Pointer {
+            let at = self.projection().sheet(p);
+            if self.doc.board.cursor != Some(at) {
+                self.change(Change::Pointer(at));
             }
         }
     }
 
     pub fn leave(&mut self) {
+        self.hover_note = None;
         if self.doc.board.cursor.is_some() {
             self.change(Change::HidePointer);
         }
@@ -242,23 +264,45 @@ impl State {
         if self.busy() {
             return;
         }
-        let projection = self.projection();
-        let point = projection.sheet([d.x, d.y]);
-        let p = projection.clamp(point);
         if d.phase == Phase::Down {
-            if tx.button() == PointerButton::Secondary || self.tool == Tool::Pan {
-                self.gesture = Gesture::Pan(self.doc.board.page().view);
+            self.leave();
+            if tx.button() == PointerButton::Middle && d.clicks == 2 {
+                self.fit();
                 return;
             }
-            if !projection.inside(point) {
+            let mods = d.press_mods();
+            if tx.button() != PointerButton::Primary
+                || self.space_pan
+                || (self.tool == Tool::Pan && !mods.alt && !mods.cmd && !mods.ctrl)
+            {
+                self.gesture = Gesture::Pan {
+                    start: self.location(),
+                    last: [0.; 2],
+                };
                 return;
             }
+            if self.doc.board.hidden {
+                return;
+            }
+            let Some((i, proj)) = self.page_at([d.x, d.y]) else {
+                self.selected = None;
+                return;
+            };
+            self.activate(i, proj);
+            let p = proj.sheet([d.x, d.y]);
+            let copy = mods.cmd || mods.ctrl;
+            if mods.alt || (self.tool == Tool::Eraser && !copy) {
+                self.erase_at(p);
+                self.gesture = Gesture::Erase;
+                return;
+            }
+            if copy || self.tool == Tool::Select {
+                self.start_edit(p, copy);
+                return;
+            }
+            self.selected = None;
             self.gesture = match self.tool {
-                Tool::Pan => unreachable!(),
-                Tool::Eraser => {
-                    self.erase_at(p);
-                    Gesture::Erase
-                }
+                Tool::Pan | Tool::Eraser | Tool::Select => unreachable!(),
                 Tool::Pointer => {
                     self.change(Change::Pointer(p));
                     Gesture::Laser
@@ -275,23 +319,52 @@ impl State {
             return;
         }
         let up = d.phase == Phase::Up;
-        match self.gesture {
+        let projection = self.projection();
+        let p = projection.clamp(projection.sheet([d.x, d.y]));
+        let shift = tx.mods().shift;
+        match &mut self.gesture {
             Gesture::None => {}
-            Gesture::Pan(start) => {
-                let view = if d.cancelled() {
-                    start
+            Gesture::Pan { start, last } => {
+                let start = *start;
+                let delta = [d.dx - last[0], d.dy - last[1]];
+                *last = [d.dx, d.dy];
+                if d.cancelled() {
+                    self.restore(start);
                 } else {
-                    start.pan(projection, d.dx, d.dy)
-                };
-                if view != self.doc.board.page().view {
-                    self.change(Change::View(view));
+                    self.pan(delta, false);
+                    if up {
+                        self.remember(start);
+                    }
+                }
+            }
+            Gesture::Edit(edit) => {
+                if !d.cancelled() {
+                    edit.update(
+                        [d.dx / projection.scale, d.dy / projection.scale],
+                        projection,
+                        shift,
+                    );
+                    if up
+                        && let Gesture::Edit(edit) =
+                            std::mem::replace(&mut self.gesture, Gesture::None)
+                    {
+                        self.finish_edit(*edit);
+                    }
                 }
             }
             Gesture::Draw => {
                 let mark = self.doc.board.page().marks.last().unwrap();
+                let p = if shift {
+                    crate::selection::constrain(mark.tool, mark.points[0], p, projection)
+                } else {
+                    p
+                };
                 let at = *mark.points.last().unwrap();
                 if at != p && (up || distance(p, at) * projection.scale > 0.45) {
-                    self.change(Change::Draw { at: p });
+                    self.change(Change::Draw {
+                        at: p,
+                        straight: shift,
+                    });
                 }
                 if up {
                     let index = self.doc.board.page().marks.len() - 1;
@@ -316,10 +389,11 @@ impl State {
                     self.erase_at(p);
                 }
                 if up {
-                    self.save();
+                    self.finish_erase(d.cancelled());
                 }
             }
             Gesture::Pin(at) if up && !d.cancelled() => {
+                let at = *at;
                 let hit = self
                     .doc
                     .board
@@ -337,6 +411,28 @@ impl State {
             self.gesture = Gesture::None;
         }
     }
+}
+
+impl State {
+    pub fn release_holds(&mut self) {
+        self.space_pan = false;
+        if self.doc.board.hidden {
+            self.change(Change::HideMarks(false));
+        }
+    }
+}
+
+pub fn key_up(s: &mut State, e: &KeyEvent, _: &mut Tx) -> bool {
+    match &e.key {
+        Key::Command(' ') if s.space_pan => s.space_pan = false,
+        Key::Command('i') if s.doc.board.hidden => s.change(Change::HideMarks(false)),
+        Key::Text(t) if t == " " && s.space_pan => s.space_pan = false,
+        Key::Text(t) if t.eq_ignore_ascii_case("i") && s.doc.board.hidden => {
+            s.change(Change::HideMarks(false))
+        }
+        _ => return false,
+    }
+    true
 }
 
 pub fn on_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
@@ -360,10 +456,17 @@ pub fn on_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
         Key::Command('0') => s.fit(),
         Key::Command('+') | Key::Command('=') => s.zoom_center(1.25),
         Key::Command('-') => s.zoom_center(0.8),
-        Key::Right | Key::PageDown => s.visit(s.page() + 1),
-        Key::Left | Key::PageUp => s.visit(s.page() - 1),
-        Key::Home => s.visit(1),
-        Key::End => s.visit(s.doc.plan.sheets.len()),
+        Key::Left | Key::Right if e.mods.alt => s.navigate(e.key == Key::Right),
+        Key::Right | Key::PageDown => s.switch_page(s.page() + 1, e.mods.shift),
+        Key::Left | Key::PageUp => s.switch_page(s.page() - 1, e.mods.shift),
+        Key::Home => s.switch_page(1, e.mods.shift),
+        Key::End => s.switch_page(s.doc.plan.sheets.len(), e.mods.shift),
+        Key::Delete => {
+            if let Some(id) = s.selected {
+                s.remove(id);
+            }
+        }
+        Key::Escape if s.selected.is_some() => s.selected = None,
         Key::Escape => s.select(Tool::Pan),
         Key::Text(t) => match t.to_ascii_uppercase().as_str() {
             "F" | "0" => s.fit(),
@@ -374,7 +477,28 @@ pub fn on_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
             "+" | "=" => s.zoom_center(1.25),
             "-" => s.zoom_center(0.8),
             "?" => s.dialog = Dialog::Help,
-            " " if s.session.is_some() => s.pause(),
+            " " if s.session.is_some() => {
+                if !tx.key_repeat() {
+                    s.pause();
+                }
+            }
+            " " => s.space_pan = true,
+            "I" => {
+                if !s.doc.board.hidden {
+                    s.hover_note = None;
+                    s.change(Change::HideMarks(true));
+                }
+            }
+            "J" => {
+                if !tx.key_repeat() {
+                    s.toggle_layout();
+                }
+            }
+            "Q" => {
+                if !tx.key_repeat() {
+                    s.previous(e.mods.shift);
+                }
+            }
             key => {
                 if let Some(t) = Tool::ALL.into_iter().find(|t| t.key() == key) {
                     s.select(t);

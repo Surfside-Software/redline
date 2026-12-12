@@ -44,7 +44,10 @@ pub fn read(root: &Path, plan: &Plan) -> Result<Option<Board>, String> {
                     m.id > 0
                         && m.id < u64::MAX - 1
                         && ids.insert(m.id)
-                        && !matches!(m.tool, Tool::Pan | Tool::Eraser | Tool::Pointer)
+                        && !matches!(
+                            m.tool,
+                            Tool::Select | Tool::Pan | Tool::Eraser | Tool::Pointer
+                        )
                         && m.width > 0.
                         && m.width < 1e8
                         && m.cloud_zoom.is_none_or(|z| (0.35..=64.).contains(&z))

@@ -15,7 +15,6 @@ use std::{
 const FPS: u64 = 24;
 
 fn background(plan: &Plan, index: usize, p: Projection, dst: &mut Pixmap) -> Result<(), String> {
-    dst.fill(Color::from_rgba8(34, 37, 42, 255));
     if let Some(region) = p.region(1., 0) {
         let pix = plan.render(index, region)?;
         let [x, y, _, _] = p.place(region);
@@ -31,9 +30,9 @@ fn background(plan: &Plan, index: usize, p: Projection, dst: &mut Pixmap) -> Res
     Ok(())
 }
 
-fn overlay(dst: &mut Pixmap, board: &Board, p: Projection) {
+fn overlay(dst: &mut Pixmap, board: &Board, index: usize, p: Projection) {
     let mut paint = Paint::default();
-    for mark in &board.page().marks {
+    for mark in board.layers[index].marks.iter().filter(|_| !board.hidden) {
         let [r, g, b] = mark.rgb;
         paint.set_color_rgba8(r, g, b, mark.alpha());
         let ink = mark.geometry(Some(p));
@@ -57,7 +56,9 @@ fn overlay(dst: &mut Pixmap, board: &Board, p: Projection) {
             dst.stroke_path(&path, &paint, &stroke, Transform::identity(), None);
         }
     }
-    if let Some(point) = board.cursor {
+    if index == board.index()
+        && let Some(point) = board.cursor
+    {
         let [x, y] = p.screen(point);
         for (radius, rgba) in [
             (15., [0, 114, 227, 52]),
@@ -80,7 +81,7 @@ pub fn preview(plan: &Plan, board: &Board, page: usize) -> Result<Vec<u8>, Strin
     let mut state = Board::new(&plan.sheets);
     state.active_page = page;
     state.layers[page - 1] = board.layers[page - 1].clone();
-    overlay(&mut pix, &state, p);
+    overlay(&mut pix, &state, page - 1, p);
     pix.encode_png().map_err(|e| e.to_string())
 }
 
@@ -110,15 +111,19 @@ fn replay(
             changed = true;
         }
         if changed {
-            let view = board.page().view;
-            let index = board.index();
-            let p = view.project(plan.sheets[index].size, [w as f32, h as f32]);
-            if last_view != Some((index, view)) {
-                background(plan, index, p, &mut base)?;
-                last_view = Some((index, view));
+            let camera = (board.index(), board.page().view, board.single_page);
+            let pages = board.visible(&plan.sheets, [w as f32, h as f32]);
+            if last_view != Some(camera) {
+                base.fill(Color::from_rgba8(34, 37, 42, 255));
+                for &(index, p) in &pages {
+                    background(plan, index, p, &mut base)?;
+                }
+                last_view = Some(camera);
             }
             output.data_mut().copy_from_slice(base.data());
-            overlay(&mut output, &board, p);
+            for (index, p) in pages.into_iter().rev() {
+                overlay(&mut output, &board, index, p);
+            }
         }
         sink.write_all(output.data())
             .map_err(|e| format!("Could not write video frame. {e}"))?;

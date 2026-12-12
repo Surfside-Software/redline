@@ -25,21 +25,33 @@ Linux uses Wayland or X11, the XDG FileChooser portal for the picker, and PipeWi
 
 Use **Open** or drop a PDF or SVG onto the window. Reopening the same file restores your local marks, last sheet and view on each page. Redline identifies a revision by its contents, so a changed file starts clean even under the same name.
 
+Plans open in **continuous view**. Scroll through the stack and draw on any visible sheet. Hold **Ctrl** and turn the wheel to zoom at the pointer, even while panning. For single-sheet view, press **J** or click the stacked sheets beside the zoom controls. The wheel then zooms without Ctrl.
+
 | Action | Shortcut |
 | --- | --- |
 | Change sheets | Click a thumbnail or use Page Up and Page Down |
 | Find a sheet by number, label or title | **Ctrl G**, then arrow keys and Enter |
 | Toggle the sheet browser | **B** |
-| Zoom at the pointer or fit the sheet | Scroll or press **F** |
-| Pan | Right-drag or use **H** |
+| Return to the last sheet | **Q** switches between the two most recent sheets |
+| Match zoom and position on another sheet | Hold **Shift** while changing sheets |
+| Back or forward through views | **Alt Left** or **Alt Right** |
+| Fit the sheet | **F** or double-click the middle mouse button |
+| Pan with any tool selected | Drag with the middle or right mouse button |
+| Pan with the left button | **H** or hold **Space** while not recording |
+| Inspect the plan beneath the marks | Hold **I** |
+| Move or resize a mark | Press **V**, drag the stroke to move it, or select it and drag a corner or arrow endpoint |
+| Duplicate or delete | **Ctrl** drag a mark to copy it, or press **Delete** to remove the selected mark |
 | Draw | **P** pen, **M** highlighter, **A** arrow, **R** rectangle, **O** ellipse, **C** revision cloud |
+| Snap lines and arrows to 45° increments, draw squares and circles | Hold **Shift** while drawing |
 | Add a note | Press **N**, then click a mark to annotate it or blank space for a pin |
 | Save a note or insert a line break | Enter or Shift Enter |
-| Point temporarily or erase | **L** pointer, **E** eraser |
+| Point temporarily or erase | **L** pointer, **E** eraser, **Alt** drag to erase with any tool selected |
 | Undo or redo on this sheet | **Ctrl Z** or **Ctrl Shift Z** |
 | Show all shortcuts | **?** |
 
-Choose a color and width in the toolbar. Zoom in to draw tighter scallops around small details. In **Marks**, jump to a mark, edit its note or delete it. Clear the text to remove just the note.
+Each drawing tool remembers its toolbar color and width during the session. Hover over a mark to preview its note. One undo restores an entire eraser drag or a cleared sheet. Zoom in to draw tighter scallops around small details. In **Marks**, jump to a mark, edit its note or delete it. Clear the text to remove just the note.
+
+For example, zoom into the kitchen on the floor plan and **Shift** click the electrical sheet to check the same area. Matching uses relative sheet coordinates and works best when the drawings share a layout.
 
 Search reads PDF outline titles and sheet labels. For TSDraft plots without descriptive bookmarks, Redline can also read the printed sheet IDs and titles in the standard ARCH D and example plan-set title blocks.
 

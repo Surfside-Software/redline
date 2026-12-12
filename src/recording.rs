@@ -40,6 +40,7 @@ impl State {
         if matches!(
             change,
             Change::Put { .. }
+                | Change::Replace(_)
                 | Change::Draw { .. }
                 | Change::Remove { .. }
                 | Change::EditNote { .. }
@@ -84,6 +85,7 @@ impl State {
         let viewport = self
             .area
             .map(|v| ((v * factor * 0.5).round() as u32).max(1) * 2);
+        self.release_holds();
         let timeline = Timeline::new(viewport, self.doc.board.clone());
         mic.start();
         self.session = Some(Session {

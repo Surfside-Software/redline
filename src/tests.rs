@@ -1,6 +1,10 @@
 use super::*;
-use crate::{document::Region, review::Timeline, view::View};
-use rune::{Env, Key, KeyEvent, Runtime, WheelEvent};
+use crate::{
+    document::Region,
+    review::{Change, Timeline},
+    view::View,
+};
+use rune::{Env, Key, KeyEvent, PointerButton, Runtime, WheelEvent};
 use rune_media::FakeMicrophone;
 use std::{io::Read, thread, time::Instant};
 use tempfile::TempDir;
@@ -14,17 +18,13 @@ fn viewer() -> (Runtime<State>, TempDir) {
         dir.path().join("reviews"),
         Some(dir.path().join("drafts")),
     );
-    let mut rt = Runtime::new(
-        state,
-        ui::view,
+    let mut rt = app(state).headless_runtime(
         DEFAULT_SIZE,
         Env {
             system_dark: true,
             scale: 1.,
         },
     );
-    rt.poll = Some(poll);
-    rt.on_key = Some(edit::on_key);
     rt.frame(0.);
     (rt, dir)
 }
@@ -109,7 +109,11 @@ fn wheel_anchor_survives_first_detail_tile() {
     let before = rt.state.projection().sheet(at);
     assert!(rt.state.doc.raster.detail(2).is_none());
     for i in 0..46 {
-        rt.wheel_event(WheelEvent::new(0., 24.).at(x - 151., y - 52.));
+        rt.wheel_event(
+            WheelEvent::new(0., 24.)
+                .mods(rune::Mods::CTRL)
+                .at(x - 151., y - 52.),
+        );
         rt.frame(0.04);
         // Force the first tile to arrive within the gesture.
         if i == 9 {
@@ -125,8 +129,54 @@ fn wheel_anchor_survives_first_detail_tile() {
             ink::distance(before, after) < 0.01,
             "step {i}: {before:?} -> {after:?}"
         );
+        if let Some((region, _)) = rt.state.doc.raster.detail(2) {
+            let [x, y, ..] = rt.presented("sheet").unwrap().0;
+            let [dx, dy, dw, dh] = rt.state.projection().place(region);
+            let actual = rt.presented("detail").unwrap().0;
+            let expected = [x + dx, y + dy, dw, dh];
+            for (a, b) in actual.into_iter().zip(expected) {
+                assert!((a - b).abs() <= 1., "step {i}: {actual:?} vs {expected:?}");
+            }
+        }
     }
     assert_eq!(rt.state.doc.board.page().view.zoom, 64.);
+}
+
+#[test]
+fn middle_drag_pans_without_interrupting_the_pen() {
+    let (mut rt, _dir) = viewer();
+    draw(&mut rt);
+    let mark = rt.state.doc.board.page().marks[0].clone();
+    let (x, y) = rt.find("sheet").unwrap();
+    rt.wheel_event(
+        WheelEvent::new(0., 120.)
+            .mods(rune::Mods::CTRL)
+            .at(x - 100., y + 50.),
+    );
+    rt.frame(0.016);
+    assert!(rt.state.projection().zoom > 1.);
+
+    // The first pen point is at the paper center. Check the drawn frame before
+    // any layout animation has time to settle.
+    let check_alignment = |rt: &Runtime<State>| {
+        let [left, top, ..] = rt.presented("sheet").unwrap().0;
+        let [px, py] = rt.state.projection().screen(mark.points[0]);
+        let (cx, cy) = rt.find("paper").unwrap();
+        assert!(ink::distance([left + px, top + py], [cx, cy]) < 1.);
+    };
+    check_alignment(&rt);
+    let before = rt.state.projection().screen(mark.points[0]);
+    rt.button_down(x, y, PointerButton::Middle);
+    rt.pointer_move(x + 75., y - 30.);
+    rt.frame(0.016);
+    let after = rt.state.projection().screen(mark.points[0]);
+    assert!(ink::distance(after, [before[0] + 75., before[1] - 30.]) < 0.01);
+    check_alignment(&rt);
+    rt.button_up(x + 75., y - 30., PointerButton::Middle);
+    rt.frame(0.016);
+    assert_eq!(rt.state.doc.board.page().marks, [mark]);
+    draw(&mut rt);
+    assert_eq!(rt.state.doc.board.page().marks[1].tool, Tool::Pen);
 }
 
 #[test]
@@ -142,7 +192,7 @@ fn drawing_and_navigation_preserve_sheet_coordinates() {
     rt.secondary_up(x + 90., y - 40.);
     rt.frame(0.1);
     assert!(rt.state.doc.board.page().view.center[0] < 1200.);
-    rt.wheel_event(WheelEvent::new(0., 60.).at(x, y));
+    rt.wheel_event(WheelEvent::new(0., 60.).mods(rune::Mods::CTRL).at(x, y));
     rt.frame(0.1);
     let zoomed = rt.state.doc.board.page().view;
     assert!(zoomed.zoom > 1.);
@@ -765,15 +815,25 @@ fn narrated_review() {
         rt.frame(0.025);
     }
     rt.click("undo");
-    rt.frame(0.25);
-    rt.click("pause");
+    rt.click("tool-V");
+    let center = rt.find("sheet").unwrap();
+    drag_with(
+        &mut rt,
+        rune::Mods::NONE,
+        center,
+        (center.0 + 25., center.1),
+    );
+    rt.wheel_event(WheelEvent::new(0., -180.).at(x, y));
+    rt.frame(0.15);
+    assert_eq!(rt.state.visible().len(), 2);
+    key(&mut rt, Key::Text(" ".into()));
     let before = rt.state.session.as_ref().unwrap().mic.elapsed();
     rt.frame(2.);
     assert_eq!(before, rt.state.session.as_ref().unwrap().mic.elapsed());
     rt.click("pause");
     rt.click("next");
     rt.frame(0.3);
-    rt.wheel_event(WheelEvent::new(0., 240.).at(x, y));
+    rt.wheel_event(WheelEvent::new(0., 240.).mods(rune::Mods::CTRL).at(x, y));
     rt.frame(0.25);
     rt.click("tool-C");
     draw(&mut rt);
@@ -808,6 +868,12 @@ fn narrated_review() {
             .events
             .iter()
             .any(|e| matches!(e.change, Change::View(_)))
+    );
+    assert!(
+        timeline
+            .events
+            .iter()
+            .any(|e| matches!(e.change, Change::Replace(_)))
     );
     let mut replay = timeline.initial.clone();
     for event in &timeline.events {
@@ -858,4 +924,227 @@ fn narrated_review() {
         updated_guide
             .contains("Note added or changed after recording — Final written clarification")
     );
+}
+
+fn chord(rt: &mut Runtime<State>, key: Key, mods: rune::Mods) {
+    rt.key(KeyEvent { key, mods });
+    rt.frame(0.02);
+}
+
+fn drag_with(rt: &mut Runtime<State>, mods: rune::Mods, (x, y): (f32, f32), (u, v): (f32, f32)) {
+    rt.physical_input(rune::PhysicalInput::Modifiers(mods));
+    rt.pointer_down(x, y);
+    rt.pointer_move(u, v);
+    rt.frame(0.016);
+    rt.pointer_up(u, v);
+    rt.frame(0.016);
+    rt.physical_input(rune::PhysicalInput::Modifiers(rune::Mods::NONE));
+}
+
+#[test]
+fn continuous_scroll_draws_on_the_visible_sheet_without_jumping() {
+    let (mut rt, _dir) = viewer();
+    rt.click("sidebar");
+    rt.settle_all();
+    rt.frame(0.01);
+    let (x, y) = rt.find("sheet").unwrap();
+    let h = rt.state.area[1];
+    rt.wheel_event(WheelEvent::new(0., -h * 0.32).at(x, y));
+    rt.frame(0.016);
+    assert_eq!(rt.state.page(), 3);
+    assert_eq!(rt.state.projection().zoom, 1.);
+    let pages = rt.state.visible();
+    assert_eq!(pages.len(), 2);
+    let (i, next) = pages[1];
+    assert_eq!(i, 3);
+    let at = [rt.state.area[0] * 0.5, h * 0.88];
+    let point = next.sheet(at);
+    let sy = y + at[1] - h * 0.5;
+    drag_with(&mut rt, rune::Mods::NONE, (x, sy), (x + 40., sy + 12.));
+    assert_eq!(rt.state.page(), 4);
+    assert!(rt.state.doc.board.layers[2].marks.is_empty());
+    assert!(ink::distance(rt.state.doc.board.page().marks[0].points[0], point) < 0.01);
+    assert!(ink::distance(rt.state.projection().screen(point), at) < 0.01);
+    rt.wheel_event(WheelEvent::new(0., 120.).at(x, sy).mods(rune::Mods::CTRL));
+    rt.frame(0.016);
+    let (i, p) = rt.state.page_at(at).unwrap();
+    assert_eq!(i, 3);
+    assert!(p.zoom > 1.);
+    assert!(ink::distance(p.screen(point), at) < 0.05);
+    rt.wheel_event(WheelEvent::new(0., -h * 0.75).at(x, y));
+    rt.frame(0.016);
+    assert_eq!(rt.state.page(), 4);
+    rt.click("continuous");
+    assert_eq!(rt.state.visible().len(), 1);
+    let zoom = rt.state.projection().zoom;
+    rt.wheel_event(WheelEvent::new(0., 60.).at(x, y));
+    rt.frame(0.016);
+    assert!(rt.state.projection().zoom > zoom);
+}
+
+#[test]
+fn zoom_during_pan_and_history_restore_the_camera() {
+    let (mut rt, _dir) = viewer();
+    let (x, y) = rt.find("sheet").unwrap();
+    let start = rt.state.doc.board.page().view;
+    rt.button_down(x, y, PointerButton::Middle);
+    rt.pointer_move(x + 35., y);
+    rt.frame(0.016);
+    rt.wheel_event(
+        WheelEvent::new(0., 120.)
+            .at(x + 35., y)
+            .mods(rune::Mods::CTRL),
+    );
+    rt.frame(0.016);
+    let zoom = rt.state.projection().zoom;
+    assert!(zoom > 1.);
+    let before = rt.state.projection().screen(start.center);
+    rt.pointer_move(x + 92., y - 10.);
+    rt.button_up(x + 92., y - 10., PointerButton::Middle);
+    rt.frame(0.016);
+    let after = rt.state.projection().screen(start.center);
+    assert!(ink::distance([before[0] + 57., before[1] - 10.], after) < 0.05);
+    assert_eq!(rt.state.projection().zoom, zoom);
+    let view = rt.state.doc.board.page().view;
+    chord(&mut rt, Key::PageDown, rune::Mods::SHIFT);
+    assert_eq!(rt.state.page(), 4);
+    assert!(ink::distance(rt.state.doc.board.page().view.center, view.center) < 0.01);
+    assert_eq!(rt.state.projection().zoom, zoom);
+    chord(&mut rt, Key::Left, rune::Mods::ALT);
+    assert_eq!(rt.state.page(), 3);
+    chord(&mut rt, Key::Left, rune::Mods::ALT);
+    assert_eq!(rt.state.doc.board.page().view, start);
+    chord(&mut rt, Key::Right, rune::Mods::ALT);
+    assert_eq!(rt.state.doc.board.page().view, view);
+    key(&mut rt, Key::Text("q".into()));
+    assert_eq!(rt.state.page(), 4);
+    key(&mut rt, Key::Text("q".into()));
+    assert_eq!(rt.state.page(), 3);
+    for _ in 0..2 {
+        rt.button_down(x, y, PointerButton::Middle);
+        rt.button_up(x, y, PointerButton::Middle);
+        rt.frame(0.04);
+    }
+    assert_eq!(rt.state.doc.board.page().view, start);
+}
+
+#[test]
+fn editing_handles_duplicate_delete_and_temporary_erase() {
+    use rune::Mods;
+    let (mut rt, _dir) = viewer();
+    let (x, y) = rt.find("sheet").unwrap();
+    rt.click("tool-A");
+    drag_with(&mut rt, Mods::SHIFT, (x, y), (x + 100., y + 8.));
+    let arrow = rt.state.doc.board.page().marks[0].clone();
+    assert_eq!(arrow.points[0][1], arrow.points[1][1]);
+    rt.click("tool-V");
+    drag_with(&mut rt, Mods::NONE, (x + 45., y), (x + 45., y - 60.));
+    let moved = rt.state.doc.board.page().marks[0].clone();
+    assert_ne!(arrow.points, moved.points);
+    drag_with(
+        &mut rt,
+        Mods::NONE,
+        (x + 100., y - 60.),
+        (x + 150., y - 60.),
+    );
+    let resized = rt.state.doc.board.page().marks[0].clone();
+    assert_eq!(moved.points[0], resized.points[0]);
+    assert!(resized.points[1][0] > moved.points[1][0]);
+    drag_with(&mut rt, Mods::CTRL, (x + 40., y - 60.), (x + 40., y + 60.));
+    let both = rt.state.doc.board.page().marks.clone();
+    assert_eq!(both.len(), 2);
+    assert_ne!(both[0].id, both[1].id);
+    key(&mut rt, Key::Delete);
+    assert_eq!(rt.state.doc.board.page().marks, [resized]);
+    rt.click("undo");
+    assert_eq!(rt.state.doc.board.page().marks, both);
+    rt.click("tool-C");
+    drag_with(&mut rt, Mods::ALT, (x + 40., y - 60.), (x + 40., y + 60.));
+    assert_eq!(rt.state.tool, Tool::Cloud);
+    assert!(rt.state.doc.board.page().marks.is_empty());
+    rt.click("undo");
+    assert_eq!(rt.state.doc.board.page().marks, both);
+    rt.click("redo");
+    assert!(rt.state.doc.board.page().marks.is_empty());
+    rt.click("undo");
+    rt.click("marks-tab");
+    rt.click("clear");
+    rt.click("clear-confirm");
+    assert!(rt.state.doc.board.page().marks.is_empty());
+    rt.click("undo");
+    assert_eq!(rt.state.doc.board.page().marks, both);
+}
+
+#[test]
+fn tool_memory_holds_and_note_preview() {
+    let (mut rt, _dir) = viewer();
+    rt.click("color-4");
+    rt.click("width-2");
+    rt.click("tool-M");
+    assert_eq!((rt.state.color, rt.state.width), (2, 1));
+    rt.click("color-3");
+    rt.click("tool-P");
+    assert_eq!((rt.state.color, rt.state.width), (4, 2));
+    rt.click("tool-M");
+    assert_eq!((rt.state.color, rt.state.width), (3, 1));
+    let (x, y) = rt.find("sheet").unwrap();
+    key(&mut rt, Key::Text(" ".into()));
+    assert!(rt.state.space_pan);
+    drag_with(&mut rt, rune::Mods::NONE, (x, y), (x + 45., y + 25.));
+    rt.key_up(KeyEvent {
+        key: Key::Text(" ".into()),
+        mods: Default::default(),
+    });
+    rt.frame(0.01);
+    assert!(!rt.state.space_pan);
+    assert_eq!(rt.state.doc.board.count(), 0);
+    assert_eq!(rt.state.tool, Tool::Highlight);
+    rt.click("tool-N");
+    rt.click("sheet");
+    rt.paste("Move the outlet");
+    key(&mut rt, Key::Enter);
+    rt.pointer_move(x + 1., y + 2.);
+    rt.frame(0.016);
+    assert!(rt.find("hover-note").is_some());
+    key(&mut rt, Key::Text("i".into()));
+    assert!(rt.state.doc.board.hidden);
+    assert!(rt.find("hover-note").is_none());
+    rt.key_up(KeyEvent {
+        key: Key::Text("i".into()),
+        mods: Default::default(),
+    });
+    rt.frame(0.01);
+    assert!(!rt.state.doc.board.hidden);
+    assert_eq!(rt.state.doc.board.count(), 1);
+}
+
+#[test]
+fn constrained_shapes_resize_and_cancel_without_losing_the_note() {
+    use rune::Mods;
+    let (mut rt, _dir) = viewer();
+    rt.click("tool-R");
+    let (x, y) = rt.find("sheet").unwrap();
+    drag_with(&mut rt, Mods::SHIFT, (x, y), (x + 95., y + 47.));
+    let [a, b, c, d] = rt.state.doc.board.page().marks[0].bounds();
+    assert!(((c - a) - (d - b)).abs() < 0.01);
+    rt.click("tool-N");
+    rt.click("sheet");
+    rt.paste("Keep clearance");
+    key(&mut rt, Key::Enter);
+    let original = rt.state.doc.board.page().marks[0].clone();
+    rt.click("tool-V");
+    rt.click("sheet");
+    drag_with(&mut rt, Mods::NONE, (x + 95., y + 95.), (x + 147., y + 68.));
+    let resized = rt.state.doc.board.page().marks[0].clone();
+    assert_eq!(resized.note, "Keep clearance");
+    assert_eq!(resized.points[0], original.points[0]);
+    assert!(resized.points[1][0] > original.points[1][0]);
+    assert!(resized.points[1][1] < original.points[1][1]);
+    rt.pointer_down(x, y);
+    rt.pointer_move(x - 20., y - 50.);
+    rt.frame(0.016);
+    key(&mut rt, Key::Escape);
+    assert_eq!(rt.state.doc.board.page().marks, [resized]);
+    rt.click("undo");
+    assert_eq!(rt.state.doc.board.page().marks, [original]);
 }

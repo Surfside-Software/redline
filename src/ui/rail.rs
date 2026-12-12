@@ -61,7 +61,7 @@ fn page(s: &State, i: usize, w: f32) -> El {
     if let Some(pixels) = s.doc.raster.thumbnail(i) {
         image = image.pixels(pixels);
     }
-    if !marks.is_empty() {
+    if !s.doc.board.hidden && !marks.is_empty() {
         image = image.child(canvas(stage::ink(marks, p)).size(sw, sh).absolute(0., 0.));
     }
     let mut frame = el().size(sw + 9., sh + 9.).center().radius(4.).child(image);
@@ -95,10 +95,12 @@ fn page(s: &State, i: usize, w: f32) -> El {
         "Page {n} · {name}  {}",
         sheet.title.as_deref().unwrap_or_default()
     );
-    action(format!("page-{n}"), desc, true, move |s, _| s.visit(n))
-        .w(w)
-        .py(8.)
-        .child(block)
+    action(format!("page-{n}"), desc, true, move |s, tx| {
+        s.switch_page(n, tx.mods().shift)
+    })
+    .w(w)
+    .py(8.)
+    .child(block)
 }
 
 fn pages(s: &State, w: f32, h: f32) -> El {
@@ -112,7 +114,7 @@ fn pages(s: &State, w: f32, h: f32) -> El {
             &LEFT,
             false,
             true,
-            move |s, _| s.visit(target),
+            move |s, tx| s.switch_page(target, tx.mods().shift),
         ));
     }
     for i in range.clone() {
@@ -125,7 +127,7 @@ fn pages(s: &State, w: f32, h: f32) -> El {
             &RIGHT,
             false,
             true,
-            move |s, _| s.visit(range.end + 1),
+            move |s, tx| s.switch_page(range.end + 1, tx.mods().shift),
         ));
     }
     col()
@@ -236,7 +238,6 @@ fn marks(s: &State, w: f32, h: f32) -> El {
                 action(format!("delete-{id}"), "Remove mark", true, move |s, _| {
                     s.visit(n);
                     s.remove(id);
-                    s.save();
                 })
                 .size(26., 25.)
                 .child(symbol(&TRASH, 15., MUTED)),

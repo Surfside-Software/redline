@@ -389,7 +389,7 @@ fn footer(s: &State, w: f32) -> El {
             "Previous sheet  ·  Page Up",
             &LEFT,
             page > 1,
-            |s, _| s.visit(s.page() - 1),
+            |s, tx| s.switch_page(s.page() - 1, tx.mods().shift),
         ))
         .child(
             action("jump", "Go to sheet  ·  Ctrl G", true, State::jump)
@@ -404,7 +404,7 @@ fn footer(s: &State, w: f32) -> El {
             "Next sheet  ·  Page Down",
             &RIGHT,
             page < count,
-            |s, _| s.visit(s.page() + 1),
+            |s, tx| s.switch_page(s.page() + 1, tx.mods().shift),
         ))
         .child(divider());
     if sheet.label != page.to_string() {
@@ -415,7 +415,11 @@ fn footer(s: &State, w: f32) -> El {
         );
     }
     bar = bar.child(gap());
-    let hint = if s.export.is_some() {
+    let hint = if s.doc.board.hidden {
+        "Marks hidden · Release I to show"
+    } else if s.space_pan {
+        "Drag to pan · Release Space to return"
+    } else if s.export.is_some() {
         "Creating review package…"
     } else if s.loading.is_some() {
         "Opening plan…"
@@ -429,6 +433,7 @@ fn footer(s: &State, w: f32) -> El {
         "Draft unavailable · Export to save"
     } else {
         match s.tool {
+            Tool::Select => "Drag marks or handles · Delete to remove",
             Tool::Pan => "Drag to pan",
             Tool::Pointer => "Point without leaving ink",
             Tool::Pen => "Drag to draw",
@@ -443,7 +448,11 @@ fn footer(s: &State, w: f32) -> El {
         bar = bar.child(label(hint, 12., 480., MUTED).truncate_fade());
         if w > 1140. && !s.busy() && s.session.is_none() {
             bar = bar.child(label(
-                "·   Right-drag to pan   ·   Scroll to zoom",
+                if s.doc.board.single_page {
+                    "·   Middle-drag to pan   ·   Wheel to zoom"
+                } else {
+                    "·   Middle-drag to pan   ·   Ctrl+wheel to zoom"
+                },
                 12.,
                 450.,
                 MUTED,
@@ -460,7 +469,22 @@ fn footer(s: &State, w: f32) -> El {
             |s, _| s.dialog = Dialog::Delivery,
         ));
     }
-    bar.child(square(
+    let single = s.doc.board.single_page;
+    bar.child(
+        square(
+            "continuous",
+            if single {
+                "Single sheet · Switch to continuous · J"
+            } else {
+                "Continuous · Switch to single sheet · J"
+            },
+            &STACK,
+            true,
+            |s, _| s.toggle_layout(),
+        )
+        .fill(c(if single { PANEL } else { TINT })),
+    )
+    .child(square(
         "zoom-out",
         "Zoom out  ·  −",
         &MINUS,

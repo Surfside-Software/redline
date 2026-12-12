@@ -12,6 +12,7 @@ use std::{
 };
 
 const BATCH: usize = 48;
+const CACHE_SIZE: usize = 4;
 #[derive(PartialEq, Clone, Copy)]
 enum Kind {
     Base,
@@ -47,8 +48,8 @@ struct Tile {
 }
 
 pub struct Raster {
-    base: Tile,
-    detail: Option<Tile>,
+    bases: BTreeMap<usize, Pixels>,
+    details: BTreeMap<usize, Tile>,
     thumbs: BTreeMap<usize, Pixels>,
     requests: mpsc::Sender<Request>,
     ready: mpsc::Receiver<Result<Pixels, String>>,
@@ -86,8 +87,8 @@ impl Raster {
             }
         });
         Ok(Self {
-            base,
-            detail: None,
+            bases: BTreeMap::from([(index, base.pixels)]),
+            details: BTreeMap::new(),
             thumbs,
             requests,
             ready,
@@ -100,50 +101,63 @@ impl Raster {
         self.thumbs.get(&index)
     }
     pub fn base(&self, index: usize) -> Option<&Pixels> {
-        (self.base.request.index == index)
-            .then_some(&self.base.pixels)
-            .or_else(|| self.thumbnail(index))
+        self.bases.get(&index).or_else(|| self.thumbnail(index))
     }
     pub fn detail(&self, index: usize) -> Option<(Region, &Pixels)> {
-        self.detail
-            .as_ref()
-            .filter(|t| t.request.index == index)
+        self.details
+            .get(&index)
             .map(|t| (t.request.region, &t.pixels))
     }
 
     fn next(
         &self,
         plan: &Plan,
-        index: usize,
-        p: Projection,
+        visible: &[(usize, Projection)],
         density: f32,
         sidebar: bool,
     ) -> Option<Request> {
-        if self.base.request.index != index {
-            return Some(Request::full(plan, index, Kind::Base));
-        }
-        let [w, h] = self.base.request.region.full;
-        if let Some(region) = p.region(density, 96)
-            && (region.full[0] > w || region.full[1] > h)
-            && !self.detail.as_ref().is_some_and(|tile| {
-                let old = tile.request.region;
-                tile.request.index == index
-                    && old.full == region.full
-                    && p.region(density, 0).is_some_and(|view| {
-                        (0..2).all(|n| {
-                            old.origin[n] <= view.origin[n]
-                                && old.origin[n] + old.size[n] >= view.origin[n] + view.size[n]
-                        })
-                    })
-            })
-        {
-            let r = Request {
-                index,
-                region,
-                kind: Kind::Detail,
+        // Render visible neighbours even with the thumbnail rail closed. Limit
+        // full-size images for unusually short, wide pages at low zoom.
+        let index = visible[0].0;
+        for (n, &(i, _)) in visible.iter().enumerate() {
+            let kind = if n < CACHE_SIZE {
+                Kind::Base
+            } else {
+                Kind::Thumbnail
             };
-            if self.failed != Some(r) {
-                return Some(r);
+            let ready = if kind == Kind::Base {
+                self.bases.contains_key(&i)
+            } else {
+                self.thumbs.contains_key(&i)
+            };
+            let request = Request::full(plan, i, kind);
+            if !ready && self.failed != Some(request) {
+                return Some(request);
+            }
+        }
+        for &(i, p) in visible.iter().take(CACHE_SIZE) {
+            let [w, h] = Request::full(plan, i, Kind::Base).region.full;
+            if let Some(region) = p.region(density, 96)
+                && (region.full[0] > w || region.full[1] > h)
+                && !self.details.get(&i).is_some_and(|tile| {
+                    let old = tile.request.region;
+                    old.full == region.full
+                        && p.region(density, 0).is_some_and(|view| {
+                            (0..2).all(|n| {
+                                old.origin[n] <= view.origin[n]
+                                    && old.origin[n] + old.size[n] >= view.origin[n] + view.size[n]
+                            })
+                        })
+                })
+            {
+                let request = Request {
+                    index: i,
+                    region,
+                    kind: Kind::Detail,
+                };
+                if self.failed != Some(request) {
+                    return Some(request);
+                }
             }
         }
         if !sidebar {
@@ -165,8 +179,7 @@ impl Raster {
     pub fn tick(
         &mut self,
         plan: &Plan,
-        index: usize,
-        p: Projection,
+        visible: &[(usize, Projection)],
         density: f32,
         sidebar: bool,
     ) -> Result<bool, String> {
@@ -187,10 +200,11 @@ impl Raster {
                     let tile = Tile { request, pixels };
                     match request.kind {
                         Kind::Base => {
-                            self.base = tile;
-                            self.detail = None;
+                            self.bases.insert(request.index, tile.pixels);
                         }
-                        Kind::Detail => self.detail = Some(tile),
+                        Kind::Detail => {
+                            self.details.insert(request.index, tile);
+                        }
                         Kind::Thumbnail => {
                             self.thumbs.insert(request.index, tile.pixels);
                         }
@@ -199,9 +213,13 @@ impl Raster {
                 }
             }
         }
-        let range = batch(index, plan.sheets.len());
-        self.thumbs.retain(|n, _| range.contains(n));
-        if let Some(request) = self.next(plan, index, p, density, sidebar)
+        let range = batch(visible[0].0, plan.sheets.len());
+        let keep = |n: &usize| visible.iter().take(CACHE_SIZE).any(|(i, _)| i == n);
+        self.bases.retain(|n, _| keep(n));
+        self.details.retain(|n, _| keep(n));
+        self.thumbs
+            .retain(|n, _| range.contains(n) || visible.iter().any(|(i, _)| i == n));
+        if let Some(request) = self.next(plan, visible, density, sidebar)
             && self.failed != Some(request)
         {
             self.requests

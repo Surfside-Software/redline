@@ -6,10 +6,12 @@ mod draft;
 mod edit;
 mod export;
 mod ink;
+mod navigation;
 mod package;
 mod raster;
 mod recording;
 mod review;
+mod selection;
 mod ui;
 mod view;
 
@@ -19,7 +21,7 @@ use ink::{Mark, Tool};
 use package::{Delivery, Take};
 use raster::Raster;
 use recording::Session;
-use review::{Board, Change, History};
+use review::{Board, History};
 use rune::{AppSpec, CloseResponse, FileDialogOptions, TextEdit, Tx};
 use std::{
     fs,
@@ -133,6 +135,11 @@ struct State {
     color: usize,
     width: usize,
     gesture: Gesture,
+    styles: [(usize, usize); Tool::ALL.len()],
+    navigation: navigation::Navigation,
+    selected: Option<u64>,
+    hover_note: Option<(u64, Point)>,
+    space_pan: bool,
     area: Point,
     density: f32,
     dialog: Dialog,
@@ -167,6 +174,11 @@ impl State {
             color: 0,
             width: 1,
             gesture: Gesture::None,
+            styles: Tool::ALL.map(|tool| (if tool == Tool::Highlight { 2 } else { 0 }, 1)),
+            navigation: navigation::Navigation::default(),
+            selected: None,
+            hover_note: None,
+            space_pan: false,
             area: [1100., 744.],
             density: 1.,
             dialog,
@@ -317,16 +329,6 @@ impl State {
         });
     }
 
-    fn visit(&mut self, page: usize) {
-        if self.gesture != Gesture::None || !(1..=self.doc.plan.sheets.len()).contains(&page) {
-            return;
-        }
-        if self.page() != page {
-            self.apply(page, Change::Visit);
-        }
-        self.pending_scroll = true;
-    }
-
     fn scroll_current(&mut self, tx: &mut Tx) {
         if self.sidebar && !self.marks_tab {
             tx.scroll_center_unless_visible_in("pages", format!("page-{}", self.page()));
@@ -347,6 +349,10 @@ fn poll(s: &mut State, _: f64, tx: &mut Tx) -> bool {
                 {
                     Ok(doc) => {
                         s.doc = doc;
+                        s.navigation = navigation::Navigation::default();
+                        s.selected = None;
+                        s.hover_note = None;
+                        s.space_pan = false;
                         s.take = None;
                         s.scratch = None;
                         s.delivery = None;
@@ -370,12 +376,11 @@ fn poll(s: &mut State, _: f64, tx: &mut Tx) -> bool {
     if s.pending_scroll {
         s.scroll_current(tx);
     }
-    let i = s.index();
-    let p = s.projection();
+    let visible = s.visible();
     match s
         .doc
         .raster
-        .tick(&s.doc.plan, i, p, s.density, s.sidebar && !s.marks_tab)
+        .tick(&s.doc.plan, &visible, s.density, s.sidebar && !s.marks_tab)
     {
         Ok(redraw) => changed |= redraw,
         Err(e) => {
@@ -462,18 +467,28 @@ fn main() -> Result<(), String> {
     if let Some(e) = issue {
         state.error(e);
     }
-    let spec = AppSpec {
-        min_size: Some((800., 520.)),
-        poll: Some(poll),
-        on_key: Some(edit::on_key),
-        ..AppSpec::without_init("Redline", DEFAULT_SIZE, ui::view)
-    };
-    spec.with_state(state)
+    app(state)
         .args(native_args)
         .on_close_request(|s, _| s.request_close())
         .on_close(|s, _| s.on_close())
         .run();
     Ok(())
+}
+
+fn app(state: State) -> rune::App<State> {
+    let spec = AppSpec {
+        min_size: Some((800., 520.)),
+        poll: Some(poll),
+        ..AppSpec::without_init("Redline", DEFAULT_SIZE, ui::view)
+    };
+    spec.with_state(state)
+        .on_key_capture(edit::on_key)
+        .on_key_up_capture(edit::key_up)
+        .on_focus(|s, focused, _| {
+            if !focused {
+                s.release_holds();
+            }
+        })
 }
 
 #[cfg(test)]

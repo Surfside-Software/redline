@@ -6,6 +6,7 @@ use std::f32::consts::{PI, TAU};
 #[derive(Default, Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Tool {
+    Select,
     Pan,
     Pointer,
     #[default]
@@ -19,7 +20,8 @@ pub enum Tool {
     Eraser,
 }
 impl Tool {
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 11] = [
+        Self::Select,
         Self::Pan,
         Self::Pointer,
         Self::Pen,
@@ -33,6 +35,7 @@ impl Tool {
     ];
     pub fn label(self) -> &'static str {
         match self {
+            Self::Select => "Select",
             Self::Pan => "Pan",
             Self::Pointer => "Laser",
             Self::Pen => "Pen",
@@ -47,6 +50,7 @@ impl Tool {
     }
     pub fn key(self) -> &'static str {
         match self {
+            Self::Select => "V",
             Self::Pan => "H",
             Self::Pointer => "L",
             Self::Pen => "P",

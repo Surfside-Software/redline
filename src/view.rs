@@ -46,16 +46,15 @@ impl View {
             ],
             ..self
         }
-        .bounded(projection)
     }
     pub fn zoom_at(self, projection: Projection, at: Point, factor: f32) -> Self {
         let target = projection.sheet(at);
         let zoom = (self.zoom * factor).clamp(0.35, 64.);
         let ratio = self.zoom / zoom;
         let center = std::array::from_fn(|i| target[i] + (self.center[i] - target[i]) * ratio);
-        Self { center, zoom }.bounded(projection)
+        Self { center, zoom }
     }
-    fn bounded(mut self, p: Projection) -> Self {
+    pub fn bounded(mut self, p: Projection) -> Self {
         let scale = self.project(p.paper, p.area).scale;
         for i in 0..2 {
             let over = (p.area[i] * 0.5 - 48.).max(0.) / scale;

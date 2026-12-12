@@ -115,16 +115,36 @@ fn delivery(s: &State) -> El {
         })))
 }
 
-fn shortcuts() -> El {
-    let mut items = col().gap(9.);
+fn shortcuts(h: f32) -> El {
+    let mut items = col().gap(5.);
     for (keys, what) in [
-        ("Ctrl O    /    Ctrl G", "Open a plan    /    Go to sheet"),
+        ("Ctrl O    /    Ctrl G", "Open plan    /    Go to sheet"),
+        ("Page Up    /    Page Down", "Previous    /    Next sheet"),
         (
-            "Page Up    /    Page Down",
-            "Previous sheet    /    Next sheet",
+            "Q    /    Shift + sheet change",
+            "Last sheet    /    Match view",
         ),
-        ("B    /    F", "Toggle sidebar    /    Fit sheet"),
-        ("Scroll    /    Right-drag", "Zoom at pointer    /    Pan"),
+        ("Alt + ←    /    →", "Back    /    Forward in view history"),
+        ("B    /    J", "Toggle sidebar    /    Continuous view"),
+        (
+            "Wheel    /    Ctrl + wheel",
+            "Scroll sheets    /    Zoom at pointer",
+        ),
+        ("F    /    Double middle-click", "Fit sheet"),
+        ("Middle or right drag", "Pan with any tool"),
+        (
+            "Hold Space    /    Hold I",
+            "Pan when idle    /    Hide marks",
+        ),
+        ("V    /    Delete", "Select and adjust    /    Delete mark"),
+        (
+            "Ctrl + drag    /    Alt + drag",
+            "Duplicate    /    Temporarily erase",
+        ),
+        (
+            "Hold Shift while drawing",
+            "Straight lines, squares and circles",
+        ),
         ("H    /    L", "Pan    /    Laser pointer"),
         (
             "P    /    M    /    A",
@@ -152,10 +172,16 @@ fn shortcuts() -> El {
         );
     }
     panel("Keyboard shortcuts", &HELP, WHITE)
-        .child(items)
+        .child(
+            col()
+                .w(INNER)
+                .max_h(h - 178.)
+                .scroll(rune::ScrollSpec::default())
+                .child(items),
+        )
         .child(rule())
         .child(description(
-            "You can also drop a PDF or SVG into the window.",
+            "In single-sheet view the wheel zooms without Ctrl.",
         ))
 }
 
@@ -218,7 +244,7 @@ fn sheet_picker(s: &State, selected: usize) -> El {
                     format!("Page 1–{}, sheet label or title", s.doc.plan.sheets.len()),
                     c(MUTED),
                 )
-                .on_submit(|s: &mut State, _| s.submit_jump()),
+                .on_submit(|s: &mut State, tx| s.submit_jump(tx.mods().shift)),
         )
         .on_key_preview(move |s: &mut State, ev, _| {
             let Dialog::Jump(pos) = &mut s.dialog else {
@@ -247,9 +273,9 @@ fn sheet_picker(s: &State, selected: usize) -> El {
                 (None, false) => sheet.label.clone(),
                 (None, true) => format!("Page {n}"),
             };
-            let mut pick = action(format!("match-{n}"), &title, true, move |s, _| {
+            let mut pick = action(format!("match-{n}"), &title, true, move |s, tx| {
                 s.dismiss();
-                s.visit(n);
+                s.switch_page(n, tx.mods().shift);
             })
             .w_full()
             .h(37.)
@@ -298,7 +324,7 @@ fn sheet_picker(s: &State, selected: usize) -> El {
                 &RIGHT,
                 true,
                 selected < count,
-                |s, _| s.submit_jump(),
+                |s, tx| s.submit_jump(tx.mods().shift),
             )),
     )
 }
@@ -348,7 +374,7 @@ pub fn view(s: &State, w: f32, h: f32) -> El {
         Dialog::Jump(selected) => sheet_picker(s,*selected),
         Dialog::Delivery => delivery(s),
         Dialog::Settings => settings(s),
-        Dialog::Help => shortcuts(),
+        Dialog::Help => shortcuts(h),
         Dialog::Error(msg) => panel("Review needs attention", &WARNING, ACCENT)
             .child(description(msg))
             .child(row().w_full().child(gap()).child(button(
@@ -361,7 +387,7 @@ pub fn view(s: &State, w: f32, h: f32) -> El {
             ))),
         Dialog::Clear => panel("Clear this sheet?", &TRASH, ACCENT)
             .child(description(
-                "This removes the marks on this sheet. You can undo each removal.",
+                "This removes all marks on this sheet. Undo restores them together.",
             ))
             .child(
                 row()
