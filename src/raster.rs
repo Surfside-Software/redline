@@ -69,7 +69,9 @@ impl Raster {
         };
         let base = render(index, Kind::Base)?;
         let mut thumbs = BTreeMap::new();
-        for i in batch(index, plan.sheets.len()).take(6).chain([index]) {
+        let mut nearby: Vec<_> = batch(index, plan.sheets.len()).collect();
+        nearby.sort_by_key(|i| i.abs_diff(index));
+        for i in nearby.into_iter().take(6) {
             if let Ok(tile) = render(i, Kind::Thumbnail) {
                 thumbs.insert(i, tile.pixels);
             }
@@ -144,17 +146,16 @@ impl Raster {
                 return Some(r);
             }
         }
-        if sidebar {
-            for i in batch(index, plan.sheets.len()) {
-                if !self.thumbs.contains_key(&i) {
-                    let r = Request::full(plan, i, Kind::Thumbnail);
-                    if self.failed != Some(r) {
-                        return Some(r);
-                    }
-                }
-            }
+        if !sidebar {
+            return None;
         }
-        None
+        // Jumping near the end of a large set should not wait behind dozens
+        // of offscreen thumbnails.
+        batch(index, plan.sheets.len())
+            .filter(|i| !self.thumbs.contains_key(i))
+            .map(|i| Request::full(plan, i, Kind::Thumbnail))
+            .filter(|r| self.failed != Some(*r))
+            .min_by_key(|r| r.index.abs_diff(index))
     }
 
     pub fn rendering(&self) -> bool {

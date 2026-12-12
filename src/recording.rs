@@ -1,6 +1,6 @@
 use crate::{
     Dialog, State, export,
-    package::{Job, Take},
+    package::{Delivery, Job, Take},
     review::{Change, Timeline},
 };
 use rune_media::{Recorder, RecorderState};
@@ -14,10 +14,38 @@ pub struct Session {
     pub mic: Recorder,
     pub timeline: Timeline,
     dir: TempDir,
+    notified: bool,
+    last_display: Option<(RecorderState, u64, u8)>,
+}
+
+impl Session {
+    pub fn display(&self) -> (RecorderState, u64, u8) {
+        let state = self.mic.state();
+        let bars = if state == RecorderState::Recording {
+            (self.mic.level().meter() * 12.).ceil() as u8
+        } else {
+            0
+        };
+        (state, self.mic.elapsed() as u64, bars)
+    }
+}
+
+pub enum Update {
+    Encoding(u8),
+    Done(Result<Delivery, String>),
 }
 
 impl State {
     pub fn apply(&mut self, page: usize, change: Change) {
+        if matches!(
+            change,
+            Change::Put { .. }
+                | Change::Draw { .. }
+                | Change::Remove { .. }
+                | Change::EditNote { .. }
+        ) {
+            self.doc.edited_since_export = true;
+        }
         self.doc.board.apply(page, &change);
         if let Some(s) = &mut self.session {
             if s.mic.state() == RecorderState::Paused && matches!(change, Change::Pointer(_)) {
@@ -38,10 +66,17 @@ impl State {
             self.encoder_checked = true;
         }
         fs::create_dir_all(&self.output)
+            .and_then(|_| tempfile::NamedTempFile::new_in(&self.output))
             .map_err(|e| format!("Choose a writable review folder in Settings. {e}"))?;
-        let dir = tempfile::Builder::new()
-            .prefix(".redline-")
-            .tempdir_in(&self.output)
+        let mut builder = tempfile::Builder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            builder.permissions(fs::Permissions::from_mode(0o700));
+        }
+        let dir = builder
+            .prefix("redline-")
+            .tempdir()
             .map_err(|e| format!("Cannot start this recording. {e}"))?;
         let mic = Recorder::to_file(dir.path().join("voice.wav"));
         // Even dimensions for 4:2:0. Lock this aspect ratio through resizes/sheet rail changes.
@@ -51,7 +86,13 @@ impl State {
             .map(|v| ((v * factor * 0.5).round() as u32).max(1) * 2);
         let timeline = Timeline::new(viewport, self.doc.board.clone());
         mic.start();
-        self.session = Some(Session { mic, timeline, dir });
+        self.session = Some(Session {
+            mic,
+            timeline,
+            dir,
+            notified: false,
+            last_display: None,
+        });
         Ok(())
     }
 
@@ -71,6 +112,7 @@ impl State {
             timeline: session.timeline,
         }));
         self.scratch = Some(session.dir);
+        self.delivery = None;
         self.include_take = true;
         self.package();
         Ok(())
@@ -121,31 +163,55 @@ impl State {
         self.export = Some(recv);
         self.copied = false;
         std::thread::spawn(move || {
-            let _ = send.send(job.run());
+            let result = job.run(|percent| {
+                let _ = send.send(Update::Encoding(percent));
+            });
+            let _ = send.send(Update::Done(result));
         });
     }
 
     pub fn poll_recording(&mut self) -> bool {
-        if let Some(session) = &self.session {
-            match session.mic.state() {
+        if let Some(session) = &mut self.session {
+            let display = session.display();
+            match &display.0 {
                 RecorderState::Failed(e) => {
                     self.session = None;
                     self.error(format!("Microphone unavailable. {e} You can still export a review without narration."));
                 }
-                RecorderState::Interrupted(e) if self.dialog == Dialog::None => {
-                    self.error(format!("The microphone disconnected. {e} Press Finish to keep the audio captured so far."));
+                RecorderState::Interrupted(e)
+                    if !session.notified
+                        && self.dialog == Dialog::None
+                        && self.gesture == crate::edit::Gesture::None =>
+                {
+                    session.notified = true;
+                    self.error(format!("Recording stopped because {e}. Press Finish to save the audio captured so far."));
                 }
-                _ => {}
+                _ => {
+                    // Idle and paused reviews only need a redraw for a visible
+                    // change in the timer, meter or recorder status.
+                    if session.last_display.as_ref() == Some(&display) {
+                        return false;
+                    }
+                    session.last_display = Some(display);
+                }
             }
             return true;
         }
         if let Some(job) = &self.export {
-            let result = match job.try_recv() {
-                Err(mpsc::TryRecvError::Empty) => return false,
-                Err(_) => Err("The export worker stopped.".into()),
-                Ok(v) => v,
+            let mut changed = false;
+            let result = loop {
+                match job.try_recv() {
+                    Err(mpsc::TryRecvError::Empty) => return changed,
+                    Err(_) => break Err("The export worker stopped.".into()),
+                    Ok(Update::Encoding(p)) => {
+                        self.encoding = Some(p);
+                        changed = true;
+                    }
+                    Ok(Update::Done(v)) => break v,
+                }
             };
             self.export = None;
+            self.encoding = None;
             match result {
                 Ok(delivery) => {
                     if delivery.video
@@ -154,6 +220,7 @@ impl State {
                         dir.disable_cleanup(false);
                     }
                     eprintln!("Review saved to {}", delivery.path.display());
+                    self.doc.edited_since_export = false;
                     self.delivery = Some(delivery);
                     self.dialog = Dialog::Delivery;
                 }
@@ -161,6 +228,7 @@ impl State {
                     let info = self
                         .take
                         .as_ref()
+                        .filter(|_| self.include_take)
                         .map(|t| format!(" Recording files are in {}.", t.dir.display()))
                         .unwrap_or_default();
                     self.error(format!(

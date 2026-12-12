@@ -1,5 +1,5 @@
 use super::*;
-use rune::text_input;
+use rune::{Key, text_input};
 use std::path::Path;
 
 const WIDTH: f32 = 494.;
@@ -205,13 +205,117 @@ fn settings(s: &State) -> El {
         .child(row().w_full().child(gap()).child(button("done","Done",&CHECK,true,true,|s,_|s.dismiss())))
 }
 
+fn sheet_picker(s: &State, selected: usize) -> El {
+    let matches = s.sheet_matches();
+    let count = matches.len();
+    let field = field()
+        .child(
+            editor(s)
+                .key("page-input")
+                .label("Page, sheet label or title")
+                .single_line()
+                .placeholder(
+                    format!("Page 1–{}, sheet label or title", s.doc.plan.sheets.len()),
+                    c(MUTED),
+                )
+                .on_submit(|s: &mut State, _| s.submit_jump()),
+        )
+        .on_key_preview(move |s: &mut State, ev, _| {
+            let Dialog::Jump(pos) = &mut s.dialog else {
+                return false;
+            };
+            match ev.key {
+                Key::Down => *pos = (*pos + 1).min(count.saturating_sub(1)),
+                Key::Up => *pos = pos.saturating_sub(1),
+                Key::Enter => return false,
+                _ => {
+                    *pos = 0;
+                    return false;
+                }
+            }
+            true
+        });
+    let mut body = panel("Go to sheet", &RAIL, WHITE).child(field);
+    if count > 0 {
+        let mut rows = col().key("matching-sheets").w_full().gap(3.);
+        let start = selected.saturating_sub(2).min(count.saturating_sub(5));
+        for (i, &n) in matches.iter().enumerate().skip(start).take(5) {
+            let sheet = &s.doc.plan.sheets[n - 1];
+            let title = match (&sheet.title, sheet.label == n.to_string()) {
+                (Some(t), false) => format!("{}   ·   {t}", sheet.label),
+                (Some(t), true) => t.clone(),
+                (None, false) => sheet.label.clone(),
+                (None, true) => format!("Page {n}"),
+            };
+            let mut pick = action(format!("match-{n}"), &title, true, move |s, _| {
+                s.dismiss();
+                s.visit(n);
+            })
+            .w_full()
+            .h(37.)
+            .px(11.)
+            .gap(12.);
+            if i == selected {
+                pick = pick.fill(c(TINT));
+            }
+            rows = rows.child(
+                pick.child(
+                    label(
+                        format!("{n:02}"),
+                        12.,
+                        580.,
+                        if i == selected { ACCENT } else { MUTED },
+                    )
+                    .w(34.),
+                )
+                .child(
+                    label(title, 13., 550., WHITE)
+                        .truncate_fade()
+                        .grow(1.)
+                        .min_w(0.),
+                ),
+            );
+        }
+        body = body.child(rows);
+    }
+    let hint = match count {
+        0 if s.input.text.trim().is_empty() => "".to_string(),
+        0 => "No matching sheet".to_string(),
+        1 => "1 matching sheet".to_string(),
+        _ => format!("{} of {count}   ·   ↑ ↓ to navigate", selected + 1),
+    };
+    body.child(
+        row()
+            .w_full()
+            .items_center()
+            .gap(6.)
+            .child(label(hint, 12., 490., MUTED))
+            .child(gap())
+            .child(cancel())
+            .child(button(
+                "go",
+                "Go to sheet",
+                &RIGHT,
+                true,
+                selected < count,
+                |s, _| s.submit_jump(),
+            )),
+    )
+}
+
 pub fn view(s: &State, w: f32, h: f32) -> El {
     let content = match &s.dialog {
         Dialog::None => return el(),
         Dialog::Note(mark) => {
-            let new = mark.id == s.doc.next_id;
-            let title = format!("{} note #{}", if new { "Add" } else { "Edit" }, mark.id);
-            panel(&title, &NOTE, ACCENT)
+            let new = mark.note.is_empty();
+            let title = if mark.tool==Tool::Note {
+                format!("{} note #{}", if new { "Add" } else { "Edit" }, mark.id)
+            }else{
+                format!("{} #{} · {}",mark.tool.label(),mark.id, if new{"Add note"}else{"Edit note"})
+            };
+            let blank=s.input.text.trim().is_empty();
+            let remove=!new && blank && mark.tool!=Tool::Note;
+            panel(&title, icons::tool(mark.tool), ACCENT)
                 .child(
                     field().child(
                         editor(s)
@@ -233,44 +337,15 @@ pub fn view(s: &State, w: f32, h: f32) -> El {
                         .child(cancel())
                         .child(button(
                             "save-note",
-                            if new { "Add note" } else { "Save note" },
-                            &CHECK,
+                            if remove {"Remove note"}else if new { "Add note" } else { "Save note" },
+                            if remove {&TRASH}else{&CHECK},
                             true,
-                            !s.input.text.trim().is_empty(),
+                            remove || !blank,
                             |s, _| s.submit_note(),
                         )),
                 )
         }
-        Dialog::Jump => panel("Go to sheet", &RAIL, WHITE)
-            .child(
-                field().child(
-                    editor(s)
-                        .key("page-input")
-                        .label("Page or sheet label")
-                        .single_line()
-                        .placeholder(
-                            format!("Page 1–{} or sheet label", s.doc.plan.sheets.len()),
-                            c(MUTED),
-                        )
-                        .on_submit(|s: &mut State, _| s.submit_jump()),
-                ),
-            )
-            .child(
-                row()
-                    .w_full()
-                    .items_center()
-                    .gap(6.)
-                    .child(gap())
-                    .child(cancel())
-                    .child(button(
-                        "go",
-                        "Go to sheet",
-                        &RIGHT,
-                        true,
-                        s.resolve_jump().is_some(),
-                        |s, _| s.submit_jump(),
-                    )),
-            ),
+        Dialog::Jump(selected) => sheet_picker(s,*selected),
         Dialog::Delivery => delivery(s),
         Dialog::Settings => settings(s),
         Dialog::Help => shortcuts(),
@@ -303,6 +378,13 @@ pub fn view(s: &State, w: f32, h: f32) -> El {
                         |s, _| s.clear(),
                     )),
             ),
+        Dialog::Unsaved => panel("This draft could not be saved",&WARNING,ACCENT)
+            .child(description("Export your review to keep the latest changes. Closing now will discard unsaved edits."))
+            .child(row().w_full().items_center().gap(9.)
+                .child(action("discard", "Close without saving",true,|_,tx| tx.close_window())
+                    .px(8.).h(34.).child(label("Close without saving",13.,550.,INK)))
+                .child(gap())
+                .child(button("save-review","Export review",&EXPORT,true,true, |s,_| {s.dismiss();s.package();}))),
         Dialog::Close => {
             if s.session.is_some() {
                 panel("Recording in progress", &MIC, ACCENT)

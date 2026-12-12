@@ -147,7 +147,7 @@ impl State {
             return;
         };
         let text = self.input.text.trim().to_string();
-        if text.is_empty() {
+        if text.is_empty() && (mark.tool == Tool::Note || mark.note.is_empty()) {
             return;
         }
         let id = mark.id;
@@ -167,28 +167,50 @@ impl State {
 
     pub fn jump(&mut self, tx: &mut Tx) {
         self.input = TextEdit::default();
-        self.dialog = Dialog::Jump;
+        self.dialog = Dialog::Jump(0);
         tx.focus("page-input", false);
     }
 
-    pub fn resolve_jump(&self) -> Option<usize> {
-        let value = self.input.text.trim();
-        value
-            .parse::<usize>()
-            .ok()
-            .filter(|n| (1..=self.doc.plan.sheets.len()).contains(n))
-            .or_else(|| {
-                self.doc
-                    .plan
-                    .sheets
-                    .iter()
-                    .find(|s| s.label.eq_ignore_ascii_case(value))
-                    .map(|s| s.number)
-            })
+    pub fn sheet_matches(&self) -> Vec<usize> {
+        let value = self.input.text.trim().to_lowercase();
+        if value.is_empty() {
+            return vec![];
+        }
+        let number = value.parse::<usize>().ok();
+        let simple = value.replace(['-', '.', ' '], "");
+        let mut matches = vec![];
+        for sheet in &self.doc.plan.sheets {
+            let label = sheet.label.to_lowercase();
+            let title = sheet.title.as_deref().unwrap_or_default().to_lowercase();
+            let code = label.replace(['-', '.', ' '], "");
+            let rank = if number == Some(sheet.number) {
+                0
+            } else if label == value || (!simple.is_empty() && code == simple) {
+                1
+            } else if number.is_some() {
+                continue;
+            } else if title == value {
+                2
+            } else if !simple.is_empty() && code.starts_with(&simple) {
+                3
+            } else if title.starts_with(&value) {
+                4
+            } else if title.contains(&value) || label.contains(&value) {
+                5
+            } else {
+                continue;
+            };
+            matches.push((rank, sheet.number));
+        }
+        matches.sort_unstable();
+        matches.into_iter().map(|(_, page)| page).collect()
     }
 
     pub fn submit_jump(&mut self) {
-        if let Some(page) = self.resolve_jump() {
+        if let Dialog::Jump(pos) = self.dialog
+            && let Some(page) = self.sheet_matches().get(pos)
+        {
+            let page = *page;
             self.dismiss();
             self.visit(page);
         }
@@ -303,7 +325,7 @@ impl State {
                     .marks
                     .iter()
                     .rev()
-                    .find(|m| m.tool == Tool::Note && m.hit(at, 3. / projection.scale))
+                    .find(|m| m.hit(at, 3. / projection.scale))
                     .cloned();
                 self.note(hit.unwrap_or_else(|| self.make_mark(at)), tx);
             }

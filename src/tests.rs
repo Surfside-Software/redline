@@ -79,6 +79,57 @@ fn accepts_labeled_pdf_and_reads_titles() {
 }
 
 #[test]
+fn unlabelled_tsdraft_plot_uses_title_blocks() {
+    let mut doc = lopdf::Document::load_mem(EXAMPLE).unwrap();
+    let catalog = doc.catalog_mut().unwrap();
+    catalog.remove(b"Outlines");
+    catalog.remove(b"PageLabels");
+    let mut raw = vec![];
+    doc.save_to(&mut raw).unwrap();
+    let plain = Plan::load(raw).unwrap();
+    let with_labels = Plan::load(EXAMPLE.to_vec()).unwrap();
+    for (a, b) in plain.sheets.iter().zip(&with_labels.sheets) {
+        assert_eq!(a.label, b.label, "{a:?}");
+    }
+    assert_eq!(plain.sheets[2].title.as_deref(), Some("FIRST FLOOR PLAN"));
+    assert_eq!(
+        plain.sheets[13].title.as_deref(),
+        Some("POWER AND LIGHTING PLANS")
+    );
+}
+
+#[test]
+fn wheel_anchor_survives_first_detail_tile() {
+    let (mut rt, _dir) = viewer();
+    rt.set_viewport((1280., 840.), 1.);
+    rt.settle_all();
+    rt.frame(0.05);
+    let (x, y) = rt.find("sheet").unwrap();
+    let at = [rt.state.area[0] * 0.5 - 151., rt.state.area[1] * 0.5 - 52.];
+    let before = rt.state.projection().sheet(at);
+    assert!(rt.state.doc.raster.detail(2).is_none());
+    for i in 0..46 {
+        rt.wheel_event(WheelEvent::new(0., 24.).at(x - 151., y - 52.));
+        rt.frame(0.04);
+        // Force the first tile to arrive within the gesture.
+        if i == 9 {
+            let start = Instant::now();
+            while rt.state.doc.raster.detail(2).is_none() {
+                assert!(start.elapsed() < Duration::from_secs(30));
+                thread::sleep(Duration::from_millis(5));
+                rt.frame(0.01);
+            }
+        }
+        let after = rt.state.projection().sheet(at);
+        assert!(
+            ink::distance(before, after) < 0.01,
+            "step {i}: {before:?} -> {after:?}"
+        );
+    }
+    assert_eq!(rt.state.doc.board.page().view.zoom, 64.);
+}
+
+#[test]
 fn drawing_and_navigation_preserve_sheet_coordinates() {
     let (mut rt, _dir) = viewer();
     assert_eq!(rt.state.page(), 3);
@@ -119,6 +170,75 @@ fn drawing_and_navigation_preserve_sheet_coordinates() {
     assert!(rt.state.doc.board.page().marks.is_empty());
     rt.click("undo");
     assert_eq!(rt.state.doc.board.page().marks[0].points[0], p);
+}
+
+#[test]
+fn find_sheet_and_attach_feedback_to_the_arrow_itself() {
+    let (mut rt, _dir) = viewer();
+    key(&mut rt, Key::Command('g'));
+    rt.paste("floor plan");
+    rt.frame(0.05);
+    assert_eq!(rt.state.sheet_matches(), vec![3, 4]);
+    key(&mut rt, Key::Down);
+    key(&mut rt, Key::Enter);
+    assert_eq!(rt.state.page(), 4);
+    rt.click("tool-A");
+    draw(&mut rt);
+    rt.click("tool-N");
+    let (x, y) = rt.find("sheet").unwrap();
+    rt.pointer_down(x + 90., y + 61.);
+    rt.pointer_up(x + 90., y + 61.);
+    rt.frame(0.05);
+    rt.paste("Verify clear width");
+    rt.frame(0.05);
+    key(&mut rt, Key::Enter);
+    assert_eq!(rt.state.doc.board.count(), 1);
+    let mark = &rt.state.doc.board.page().marks[0];
+    assert_eq!(mark.tool, Tool::Arrow);
+    assert_eq!(mark.note, "Verify clear width");
+    rt.click("marks-tab");
+    rt.click("edit-1");
+    rt.frame(0.05);
+    key(&mut rt, Key::Command('a'));
+    key(&mut rt, Key::Backspace);
+    rt.click("save-note");
+    assert!(rt.state.doc.board.page().marks[0].note.is_empty());
+    rt.click("undo");
+    assert_eq!(
+        rt.state.doc.board.page().marks[0].note,
+        "Verify clear width"
+    );
+    rt.click("jump");
+    rt.paste("A101");
+    rt.frame(0.05);
+    rt.click("match-3");
+    assert_eq!(rt.state.page(), 3);
+    rt.click("export");
+    settle(&mut rt);
+    let file_path = &rt.state.delivery.as_ref().unwrap().path;
+    let mut zip = ZipArchive::new(fs::File::open(file_path).unwrap()).unwrap();
+    let guide = String::from_utf8(file(&mut zip, "START-HERE.md")).unwrap();
+    assert!(
+        guide
+            .lines()
+            .any(|l| l.contains("#1 Arrow") && l.contains("Verify clear width"))
+    );
+    let [x, y] = rt.state.doc.board.layers[3].marks[0].points[1];
+    assert!(guide.contains(&format!(
+        "{:.1}% across, {:.1}% down",
+        x / 2592. * 100.,
+        y / 1728. * 100.
+    )));
+    let pdf = lopdf::Document::load_mem(&file(&mut zip, "marked.pdf")).unwrap();
+    let notes = pdf.get_page_annotations(pdf.get_pages()[&4]).unwrap();
+    let comment = notes
+        .last()
+        .unwrap()
+        .get(b"Contents")
+        .unwrap()
+        .as_str()
+        .unwrap();
+    assert_eq!(comment, b"#1  Verify clear width");
 }
 
 #[test]
@@ -305,6 +425,105 @@ fn denied_mic_preserves_marks_and_does_not_claim_success() {
             .unwrap()
             .is_some()
     );
+}
+
+#[test]
+fn failed_autosave_protects_new_edits_even_after_prior_export() {
+    let (mut rt, dir) = viewer();
+    draw(&mut rt);
+    rt.click("export");
+    settle(&mut rt);
+    let previous = rt.state.delivery.as_ref().unwrap().path.clone();
+    rt.click("close-panel");
+    let invalid = dir.path().join("read-only");
+    fs::write(&invalid, "file in the way").unwrap();
+    rt.state.drafts = Some(invalid);
+    draw(&mut rt);
+    assert_eq!(rt.state.doc.board.count(), 2);
+    assert!(matches!(rt.state.dialog, Dialog::Error(_)));
+    rt.click("ok");
+    assert_eq!(rt.state.request_close(), CloseResponse::Defer);
+    rt.frame(0.05);
+    assert!(rt.state.dialog == Dialog::Unsaved);
+    rt.click("save-review");
+    settle(&mut rt);
+    let saved = rt.state.delivery.as_ref().unwrap();
+    assert_eq!(saved.count, 2);
+    assert_ne!(previous, saved.path);
+    assert!(previous.exists());
+    assert_eq!(rt.state.request_close(), CloseResponse::Close);
+}
+
+#[test]
+fn progress_shows_while_the_export_snapshot_is_locked() {
+    let (mut rt, _dir) = viewer();
+    draw(&mut rt);
+    let undo = rt.find("undo").unwrap();
+    let (send, recv) = mpsc::channel();
+    rt.state.export = Some(recv);
+    for p in [0, 1, 32, 75] {
+        send.send(recording::Update::Encoding(p)).unwrap();
+    }
+    rt.frame(0.05);
+    assert_eq!(rt.state.encoding, Some(75));
+    rt.pointer_down(undo.0, undo.1);
+    rt.pointer_up(undo.0, undo.1);
+    rt.frame(0.05);
+    assert_eq!(rt.state.doc.board.count(), 1);
+    drop(send);
+    rt.frame(0.05);
+    assert!(matches!(rt.state.dialog, Dialog::Error(_)));
+    assert!(rt.state.encoding.is_none());
+    assert!(!rt.state.busy());
+    rt.click("ok");
+    rt.click("undo");
+    assert_eq!(rt.state.doc.board.count(), 0);
+}
+
+#[test]
+#[ignore = "requires FFmpeg with libx264 and AAC"]
+fn interrupted_mic_and_unavailable_destination_can_be_retried() {
+    let (mut rt, dir) = viewer();
+    FakeMicrophone::sine(440., 0.35).unplug_after(0.6).install();
+    draw(&mut rt);
+    rt.click("record");
+    rt.frame(0.25);
+    rt.frame(0.65);
+    rt.frame(0.05);
+    assert!(matches!(rt.state.dialog, Dialog::Error(_)));
+    rt.click("ok");
+    rt.frame(0.1);
+    assert!(rt.state.dialog == Dialog::None);
+    let folder = rt.state.output.clone();
+    assert_eq!(fs::read_dir(&folder).unwrap().count(), 0);
+    rt.state.output = dir.path().join("blocked");
+    fs::write(&rt.state.output, "occupied").unwrap();
+    rt.click("record");
+    let start = Instant::now();
+    while rt.state.busy() {
+        assert!(start.elapsed() < Duration::from_secs(30));
+        thread::sleep(Duration::from_millis(10));
+        rt.frame(0.03);
+    }
+    assert!(matches!(rt.state.dialog, Dialog::Error(_)));
+    assert!(rt.state.session.is_none() && rt.state.delivery.is_none());
+    let take = rt.state.take.as_ref().unwrap();
+    let recovery = take.dir.clone();
+    assert!((590..=610).contains(&take.timeline.duration_ms));
+    for item in ["voice.wav", "timeline.json", "source.pdf", "review.json"] {
+        assert!(recovery.join(item).is_file(), "missing {item}");
+    }
+    rt.click("ok");
+    rt.state.output = folder.clone();
+    rt.click("export");
+    settle(&mut rt);
+    let delivery = rt.state.delivery.as_ref().unwrap();
+    assert!(delivery.video && delivery.path.is_file());
+    assert_eq!(fs::read_dir(&folder).unwrap().count(), 1);
+    assert!(recovery.join("review.mp4").is_file());
+    assert_eq!(fs::read_dir(&recovery).unwrap().count(), 1);
+    drop(rt);
+    assert!(!recovery.exists());
 }
 
 #[test]
@@ -532,6 +751,13 @@ fn narrated_review() {
         assert!((duration - timeline.duration_ms as f64 / 1000.).abs() < 0.055);
     }
     rt.click("close-panel");
+    rt.click("sidebar");
+    rt.click("marks-tab");
+    rt.click("edit-1");
+    rt.frame(0.05);
+    rt.paste("Final written clarification");
+    rt.frame(0.05);
+    key(&mut rt, Key::Enter);
     rt.click("tool-R");
     draw(&mut rt);
     rt.click("export");
@@ -543,9 +769,10 @@ fn narrated_review() {
         file(&mut updated, "review.mp4"),
         file(&mut zip, "review.mp4")
     );
+    let updated_guide = String::from_utf8(file(&mut updated, "START-HERE.md")).unwrap();
+    assert!(updated_guide.contains("After recording"));
     assert!(
-        String::from_utf8(file(&mut updated, "START-HERE.md"))
-            .unwrap()
-            .contains("After recording")
+        updated_guide
+            .contains("Note added or changed after recording — Final written clarification")
     );
 }

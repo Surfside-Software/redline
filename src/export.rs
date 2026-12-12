@@ -83,7 +83,12 @@ pub fn preview(plan: &Plan, board: &Board, page: usize) -> Result<Vec<u8>, Strin
     pix.encode_png().map_err(|e| e.to_string())
 }
 
-fn replay(timeline: &Timeline, plan: &Plan, mut sink: impl Write) -> Result<(), String> {
+fn replay(
+    timeline: &Timeline,
+    plan: &Plan,
+    mut sink: impl Write,
+    progress: impl Fn(u8),
+) -> Result<(), String> {
     let mut board = timeline.initial.clone();
     let mut events = timeline.events.iter().peekable();
     let [w, h] = timeline.viewport;
@@ -91,6 +96,7 @@ fn replay(timeline: &Timeline, plan: &Plan, mut sink: impl Write) -> Result<(), 
     let mut output = base.clone();
     let mut last_view = None;
     let count = (timeline.duration_ms * FPS).div_ceil(1000).max(1);
+    let mut reported = 0;
     for i in 0..count {
         let ms = if i + 1 == count {
             timeline.duration_ms
@@ -115,6 +121,11 @@ fn replay(timeline: &Timeline, plan: &Plan, mut sink: impl Write) -> Result<(), 
         }
         sink.write_all(output.data())
             .map_err(|e| format!("Could not write video frame. {e}"))?;
+        let percent = ((i + 1) * 100 / count) as u8;
+        if percent > reported {
+            progress(percent);
+            reported = percent;
+        }
     }
     Ok(())
 }
@@ -151,7 +162,12 @@ pub fn check_encoder() -> Result<(), String> {
     Ok(())
 }
 
-pub fn video(dir: &Path, timeline: &Timeline, plan: &Plan) -> Result<(), String> {
+pub fn video(
+    dir: &Path,
+    timeline: &Timeline,
+    plan: &Plan,
+    progress: impl Fn(u8),
+) -> Result<(), String> {
     let [w, h] = timeline.viewport;
     let mut child = ffmpeg()
         .current_dir(dir)
@@ -190,7 +206,7 @@ pub fn video(dir: &Path, timeline: &Timeline, plan: &Plan) -> Result<(), String>
         .stdin(Stdio::piped())
         .spawn()
         .map_err(|e| format!("Cannot start FFmpeg. {e}"))?;
-    let result = replay(timeline, plan, child.stdin.take().unwrap());
+    let result = replay(timeline, plan, child.stdin.take().unwrap(), progress);
     let status = child.wait().map_err(|e| e.to_string())?;
     if !status.success() {
         return Err(format!("FFmpeg could not encode the review ({status})."));

@@ -8,10 +8,10 @@ Review PDF plans in a native [Rune](https://github.com/anomalyco/rune) window on
 
 Launch Redline for a 15-sheet sample. **Open** or drop a PDF or SVG onto the window. On a new plan, Redline starts on the first page. The sample starts on A-101. Reopening identical file contents restores local marks, the last sheet and the view for each page. A new revision starts clean even if the filename is unchanged.
 
-- Click a thumbnail, use Page Up and Page Down, or press **Ctrl G** to enter a page number or PDF label. The rail reads outline titles where available. Press **B** to hide or show it.
+- Click a thumbnail, use Page Up and Page Down, or press **Ctrl G** to search page numbers, sheet labels and PDF outline titles. Use the arrow keys and Enter to jump. Redline also reads printed sheet IDs and titles from the standard TSDraft ARCH D and example plan-set title blocks when the PDF has no descriptive bookmarks. Press **B** to hide or show it.
 - Scroll to zoom at the pointer. Right-drag pans with any tool. **F** fits the sheet. 100% means the whole page fits the viewport.
 - Draw with **P** for pen, **M** for highlighter, **A** for arrow, **R** for rectangle, **O** for ellipse or **C** for revision cloud. Select a color and width in the toolbar.
-- Press **N** and click to attach a numbered note. Enter submits and Shift Enter adds a line. Select **Marks** to locate a mark, edit a note or delete individual marks.
+- Press **N** and click blank space for a numbered pin, or click a stroke to attach a note directly to that mark. Enter submits and Shift Enter adds a line. In **Marks**, locate any mark, add or edit its note, or delete the mark. Clear the text on a shape to remove just its note.
 - Press **H** to pan, **L** for a temporary pointer and **E** to erase. **Ctrl Z** and **Ctrl Shift Z** undo and redo on the current sheet. Press **?** for shortcuts.
 
 ## Record and hand off
@@ -59,4 +59,4 @@ cargo test --locked -- --include-ignored
 cargo run --locked -- --snap target/redline.png
 ```
 
-The narrated test drives Rune with a fake input and checks streams with FFprobe. Set `REDLINE_TEST_WAV` to use a mono WAV in place of the tone. Plain `cargo test --locked` skips the external encoder test. See [research and format notes](RESEARCH.md) for coordinate conventions, test coverage and limitations.
+The narrated test drives Rune with a fake input and checks streams with FFprobe. Set `REDLINE_TEST_WAV` to use a mono WAV in place of the tone. Plain `cargo test --locked` skips the external encoder tests. See [research and format notes](RESEARCH.md) for coordinate conventions, test coverage and limitations.

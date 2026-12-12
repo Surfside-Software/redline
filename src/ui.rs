@@ -110,15 +110,16 @@ fn square(
 fn recording(s: &State, compact: bool) -> El {
     let mut bar = row().items_center().gap(8.);
     if let Some(take) = &s.session {
-        let state = take.mic.state();
-        let paused = state == RecorderState::Paused;
-        let t = take.mic.elapsed() as u64;
-        let value = if state == RecorderState::Starting {
+        let (state, t, level) = take.display();
+        let interrupted = matches!(state, RecorderState::Interrupted(_));
+        let paused = state == RecorderState::Paused || interrupted;
+        let value = if interrupted {
+            "Stopped".into()
+        } else if state == RecorderState::Starting {
             "Starting…".into()
         } else {
             format!("{:02}:{:02}", t / 60, t % 60)
         };
-        let level = take.mic.level().meter();
         bar = bar
             .child(
                 el().size(9., 9.)
@@ -129,13 +130,11 @@ fn recording(s: &State, compact: bool) -> El {
         if !compact {
             let mut meter = row().gap(2.).items_center().px(5.);
             for i in 0..12 {
-                meter = meter.child(el().size(3., 13.).radius(1.).fill(c(
-                    if !paused && (i as f32) < level * 12. {
-                        GREEN
-                    } else {
-                        LINE
-                    },
-                )));
+                meter = meter.child(el().size(3., 13.).radius(1.).fill(c(if i < level {
+                    GREEN
+                } else {
+                    LINE
+                })));
             }
             bar = bar.child(symbol(&MIC, 16., MUTED)).child(meter);
         }
@@ -148,7 +147,7 @@ fn recording(s: &State, compact: bool) -> El {
                     "Pause  ·  Space"
                 },
                 if paused { &PLAY } else { &PAUSE },
-                true,
+                !interrupted,
                 |s, _| s.pause(),
             )
             .fill(c(FIELD)),
@@ -167,13 +166,29 @@ fn recording(s: &State, compact: bool) -> El {
             .child(el().size(10., 10.).radius(2.).fill(Color::WHITE))
             .child(label("Finish", 13., 600., WHITE)),
         )
+    } else if s.busy() {
+        let status = match s.encoding {
+            Some(p @ 0..=99) => format!("Encoding video  {p}%"),
+            _ if s.loading.is_some() => "Opening plan…".into(),
+            _ => "Packaging review…".into(),
+        };
+        let mut block = col().w(166.).gap(7.).child(label(status, 13., 590., WHITE));
+        if let Some(p) = s.encoding {
+            block = block.child(
+                el().size(166., 3.).radius(1.5).fill(c(LINE)).child(
+                    el().size(1.66 * f32::from(p), 3.)
+                        .radius(1.5)
+                        .fill(c(ACCENT)),
+                ),
+            );
+        }
+        bar.child(block)
     } else {
-        let enabled = !s.busy();
         bar.child(
             action(
                 "record",
                 "Record viewport and microphone  ·  Ctrl R",
-                enabled,
+                true,
                 |s, _| s.toggle(),
             )
             .h(34.)
@@ -186,14 +201,14 @@ fn recording(s: &State, compact: bool) -> El {
         )
         .child(button(
             "export",
-            if s.export.is_some() {
-                "Exporting…"
+            if s.take.is_some() && s.include_take {
+                "Export with video"
             } else {
                 "Export review"
             },
             &EXPORT,
             true,
-            enabled,
+            true,
             |s, _| s.package(),
         ))
     }
@@ -404,8 +419,12 @@ fn footer(s: &State, w: f32) -> El {
         "Creating review package…"
     } else if s.loading.is_some() {
         "Opening plan…"
-    } else if s.session.is_some() {
-        "Recording the plan viewport and microphone"
+    } else if let Some(session) = &s.session {
+        match session.mic.state() {
+            RecorderState::Interrupted(_) => "Microphone disconnected · Finish to save",
+            RecorderState::Paused => "Recording paused · Space to resume",
+            _ => "Recording the plan viewport and microphone",
+        }
     } else if s.doc.draft_error.is_some() {
         "Draft unavailable · Export to save"
     } else {
@@ -513,6 +532,15 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         .child(footer(s, w));
     if s.dialog != Dialog::None {
         root = root.child(dialogs::view(s, w, h));
+    } else if s.busy() {
+        // Keep the snapshot being exported identical to the displayed board.
+        root = root.child(
+            el().key("busy")
+                .size(w, h)
+                .absolute(0., 0.)
+                .hit()
+                .modal_trap(),
+        );
     }
     root
 }

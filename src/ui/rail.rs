@@ -216,20 +216,22 @@ fn marks(s: &State, w: f32, h: f32) -> El {
                 .radius(0.)
                 .child(item),
             );
-            let mut controls = row().w(w).px(11.).gap(5.);
-            if mark.tool == Tool::Note {
-                controls = controls.child(
-                    action(format!("edit-{id}"), "Edit note", true, move |s, tx| {
-                        s.visit(n);
-                        if let Some(m) = s.doc.board.page().marks.iter().find(|m| m.id == id) {
-                            s.note(m.clone(), tx);
-                        }
-                    })
-                    .px(6.)
-                    .h(25.)
-                    .child(label("Edit note", 12., 530., MUTED)),
-                );
-            }
+            let caption = if mark.note.is_empty() {
+                "Add note"
+            } else {
+                "Edit note"
+            };
+            let mut controls = row().w(w).px(11.).gap(5.).child(
+                action(format!("edit-{id}"), caption, true, move |s, tx| {
+                    s.visit(n);
+                    if let Some(m) = s.doc.board.page().marks.iter().find(|m| m.id == id) {
+                        s.note(m.clone(), tx);
+                    }
+                })
+                .px(6.)
+                .h(25.)
+                .child(label(caption, 12., 530., MUTED)),
+            );
             controls = controls.child(gap()).child(
                 action(format!("delete-{id}"), "Remove mark", true, move |s, _| {
                     s.visit(n);

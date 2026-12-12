@@ -49,6 +49,7 @@ struct Workspace {
     history: Vec<History>,
     next_id: u64,
     draft_error: Option<String>,
+    edited_since_export: bool,
 }
 
 impl Workspace {
@@ -102,6 +103,7 @@ impl Workspace {
             board,
             history,
             draft_error,
+            edited_since_export: false,
         })
     }
 }
@@ -111,12 +113,13 @@ enum Dialog {
     #[default]
     None,
     Note(Mark),
-    Jump,
+    Jump(usize),
     Help,
     Delivery,
     Settings,
     Error(String),
     Close,
+    Unsaved,
     Clear,
 }
 
@@ -139,7 +142,8 @@ struct State {
     scratch: Option<tempfile::TempDir>,
     take: Option<Arc<Take>>,
     include_take: bool,
-    export: Option<mpsc::Receiver<Result<Delivery, String>>>,
+    export: Option<mpsc::Receiver<recording::Update>>,
+    encoding: Option<u8>,
     delivery: Option<Delivery>,
     copied: bool,
     pending_scroll: bool,
@@ -173,6 +177,7 @@ impl State {
             take: None,
             include_take: true,
             export: None,
+            encoding: None,
             delivery: None,
             copied: false,
             pending_scroll: true,
@@ -227,6 +232,22 @@ impl State {
             self.doc.draft_error = error;
         }
     }
+    fn unsaved(&self) -> bool {
+        self.doc.edited_since_export && self.doc.draft_error.is_some()
+    }
+    fn request_close(&mut self) -> CloseResponse {
+        if self.session.is_some() || self.export.is_some() {
+            self.dialog = Dialog::Close;
+            return CloseResponse::Defer;
+        }
+        self.save();
+        if self.unsaved() {
+            self.dialog = Dialog::Unsaved;
+            CloseResponse::Defer
+        } else {
+            CloseResponse::Close
+        }
+    }
     fn open(&mut self, tx: &mut Tx) {
         if self.locked() {
             return;
@@ -251,7 +272,7 @@ impl State {
             return;
         }
         self.save();
-        if self.doc.draft_error.is_some() && self.doc.board.count() > 0 && self.delivery.is_none() {
+        if self.unsaved() {
             self.error(
                 "Export this review before switching plans. The local draft could not be saved.",
             );
@@ -398,9 +419,7 @@ fn main() -> Result<(), String> {
                 ))
             }
             "--help" | "-h" => {
-                println!(
-                    "redline [plan.pdf | drawing.svg] [--page N] [--output DIRECTORY] [--snap IMAGE.png]"
-                );
+                println!("redline [plan.pdf | drawing.svg] [--page N] [--output DIRECTORY]");
                 return Ok(());
             }
             _ => {
@@ -445,15 +464,7 @@ fn main() -> Result<(), String> {
     };
     spec.with_state(state)
         .args(native_args)
-        .on_close_request(|s, _| {
-            if s.session.is_some() || s.export.is_some() {
-                s.dialog = Dialog::Close;
-                CloseResponse::Defer
-            } else {
-                s.save();
-                CloseResponse::Close
-            }
-        })
+        .on_close_request(|s, _| s.request_close())
         .run();
     Ok(())
 }

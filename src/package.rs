@@ -5,7 +5,7 @@ use crate::{
     export,
     review::{Board, Change, Review, Timeline},
 };
-use chrono::Local;
+use chrono::{Datelike, Local, Timelike};
 use std::{
     collections::HashMap,
     fmt::Write as _,
@@ -90,7 +90,11 @@ fn one_line(s: &str) -> String {
 }
 
 fn sheet_name(sheet: &crate::document::Sheet) -> String {
-    let mut name = one_line(&sheet.label);
+    let mut name = sheet.number.to_string();
+    if sheet.label != name {
+        name.push_str(" · ");
+        name.push_str(&one_line(&sheet.label));
+    }
     if let Some(title) = &sheet.title {
         name.push_str(" · ");
         name.push_str(&one_line(title));
@@ -115,14 +119,23 @@ fn guide(
         suffix(count)
     );
     let mut first = HashMap::new();
+    let mut notes = HashMap::new();
     if let Some(t) = timeline {
         writeln!(out,"Watch [review.mp4](review.mp4) with audio ({}). The sheet changes and marks below link the spoken feedback to the source.\n",stamp(t.duration_ms)).unwrap();
         for m in t.initial.layers.iter().flat_map(|l| &l.marks) {
             first.insert(m.id, "At start".to_string());
+            notes.insert(m.id, (m.note.as_str(), None));
         }
         for e in &t.events {
-            if let Change::Put { mark, .. } = &e.change {
-                first.entry(mark.id).or_insert_with(|| stamp(e.ms));
+            match &e.change {
+                Change::Put { mark, .. } => {
+                    first.entry(mark.id).or_insert_with(|| stamp(e.ms));
+                    notes.entry(mark.id).or_insert((mark.note.as_str(), None));
+                }
+                Change::EditNote { id, text } => {
+                    notes.insert(*id, (text.as_str(), Some(e.ms)));
+                }
+                _ => {}
             }
         }
     }
@@ -147,9 +160,8 @@ fn guide(
             page = n;
             writeln!(
                 out,
-                "- {} · page {} · {}",
+                "- {} · page {}",
                 stamp(ms),
-                n,
                 sheet_name(&plan.sheets[n - 1])
             )
             .unwrap();
@@ -160,11 +172,16 @@ fn guide(
         out.push_str("## Final marks\n\n");
         for layer in board.layers.iter().filter(|l| !l.marks.is_empty()) {
             let s = &plan.sheets[layer.page - 1];
-            writeln!(out, "### Page {} · {}\n", layer.page, sheet_name(s)).unwrap();
+            writeln!(out, "### Page {}\n", sheet_name(s)).unwrap();
             for m in &layer.marks {
-                let [x0, y0, x1, y1] = m.bounds();
-                let x = 50. * (x0 + x1) / s.size[0];
-                let y = 50. * (y0 + y1) / s.size[1];
+                let [x, y] = if m.tool == crate::ink::Tool::Arrow {
+                    *m.points.last().expect("arrow tip")
+                } else {
+                    let [x0, y0, x1, y1] = m.bounds();
+                    [(x0 + x1) * 0.5, (y0 + y1) * 0.5]
+                };
+                let x = 100. * x / s.size[0];
+                let y = 100. * y / s.size[1];
                 let time = if timeline.is_some() {
                     format!(
                         " · {}",
@@ -179,7 +196,14 @@ fn guide(
                 let note = if m.note.is_empty() {
                     String::new()
                 } else {
-                    format!(" — {}", one_line(&m.note))
+                    let when = match notes.get(&m.id) {
+                        Some((text, _)) if *text != m.note => {
+                            " · Note added or changed after recording".to_string()
+                        }
+                        Some((_, Some(ms))) => format!(" · Note at {}", stamp(*ms)),
+                        _ => String::new(),
+                    };
+                    format!("{when} — {}", one_line(&m.note))
                 };
                 writeln!(
                     out,
@@ -194,7 +218,7 @@ fn guide(
             out.push('\n');
         }
     }
-    out.push_str("## Coordinates\n\nPages are numbered from 1 in source order. The displayed sheet origin is top left, x right, y down. Marks are independent of zoom and pan. The index gives bounding-box centers. `final_state.layers` contains the exact points and stroke widths. Arrows run from tail to tip. Shape endpoints are opposite corners. Notes use a single anchor.\n");
+    out.push_str("## Coordinates\n\nPages are numbered from 1 in source order. The displayed sheet origin is top left, x right, y down. Marks are independent of zoom and pan. The index gives arrow tips, note anchors and the bounding-box centers of other marks. `final_state.layers` contains the exact points and stroke widths. Arrows run from tail to tip. Shape endpoints are opposite corners. Notes use a single anchor.\n");
     if plan.is_pdf() {
         out.push_str("\nUnits are displayed PDF points. For each sheet, `to_pdf = [a,b,c,d,e,f]` maps a point to PDF user space as `(a*x + c*y + e, b*x + d*y + f)` including rotation and cropping.\n");
     } else {
@@ -209,24 +233,42 @@ fn entry(zip: &mut ZipWriter<&mut fs::File>, name: &str, compress: bool) -> io::
     } else {
         CompressionMethod::Stored
     };
+    let now = Local::now();
+    let date = zip::DateTime::from_date_and_time(
+        now.year() as u16,
+        now.month() as u8,
+        now.day() as u8,
+        now.hour() as u8,
+        now.minute() as u8,
+        now.second() as u8,
+    )
+    .unwrap_or_default();
     zip.start_file(
         name,
-        SimpleFileOptions::default().compression_method(method),
+        SimpleFileOptions::default()
+            .last_modified_time(date)
+            .compression_method(method),
     )?;
     Ok(())
 }
 
 impl Job {
-    pub fn run(self) -> Result<Delivery, String> {
-        fs::create_dir_all(&self.folder).map_err(|e| format!("Cannot open review folder. {e}"))?;
-        if let Some(take) = &self.take
-            && !take.dir.join("review.mp4").is_file()
-        {
+    pub fn run(self, progress: impl Fn(u8)) -> Result<Delivery, String> {
+        let unencoded = self
+            .take
+            .as_ref()
+            .filter(|t| !t.dir.join("review.mp4").is_file());
+        if let Some(take) = unencoded {
             take.preserve(&self.plan, &self.name, &self.board)
-                .map_err(|e| e.to_string())?;
-            export::video(&take.dir, &take.timeline, &self.plan)?;
+                .map_err(|e| format!("Cannot save the recording files. {e}"))?;
         }
-        let mut temp = NamedTempFile::new_in(&self.folder).map_err(|e| e.to_string())?;
+        fs::create_dir_all(&self.folder).map_err(|e| format!("Cannot open review folder. {e}"))?;
+        let mut temp = NamedTempFile::new_in(&self.folder)
+            .map_err(|e| format!("Choose a writable folder in Settings. {e}"))?;
+        if let Some(take) = unencoded {
+            progress(0);
+            export::video(&take.dir, &take.timeline, &self.plan, progress)?;
+        }
         let warning = self.write(temp.as_file_mut()).map_err(|e| e.to_string())?;
         temp.as_file().sync_all().map_err(|e| e.to_string())?;
         let suggested = suggested_name(&self.name);
@@ -243,6 +285,17 @@ impl Job {
                         .join(format!("{} ({n}).zip", suggested.trim_end_matches(".zip")));
                 }
                 Err(e) => return Err(e.to_string()),
+            }
+        }
+        // The ZIP is complete. Only the video is needed for playback or re-export.
+        if let Some(take) = &self.take {
+            for file in [
+                self.plan.source_name(),
+                "timeline.json",
+                "review.json",
+                "voice.wav",
+            ] {
+                let _ = fs::remove_file(take.dir.join(file));
             }
         }
         Ok(Delivery {

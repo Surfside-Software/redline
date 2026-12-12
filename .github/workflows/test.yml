@@ -38,7 +38,10 @@ jobs:
       - run: cargo fmt --check
       - run: cargo build --locked ${{ env.PROFILE }}
       - run: cargo test --locked ${{ env.PROFILE }} -- --include-ignored
-      - run: cargo run --locked ${{ env.PROFILE }} -- --snap target/redline.png
+      - if: ${{ !inputs.portable }}
+        run: cargo run --locked -- --snap target/redline.png
+      - if: inputs.portable
+        run: cargo run --release --locked -- --help
       - if: inputs.portable
         shell: bash
         run: |

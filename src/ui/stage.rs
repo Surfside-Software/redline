@@ -30,7 +30,7 @@ pub fn view(s: &State, w: f32, h: f32, dpi: f32) -> El {
     if let Some(pix) = s.doc.raster.base(s.index()) {
         page = page.pixels(pix);
     }
-    let mut viewport = el()
+    let viewport = el()
         .key("viewport")
         .size(width, height)
         .clip_rounded(0.)
@@ -40,10 +40,16 @@ pub fn view(s: &State, w: f32, h: f32, dpi: f32) -> El {
             tx.wake_after(std::time::Duration::ZERO);
         })
         .child(page);
-    if let Some((region, pix)) = s.doc.raster.detail(s.index()) {
-        let [x, y, w, h] = p.place(region);
-        viewport = viewport.child(el().size(w, h).absolute(x, y).pixels(pix));
-    }
+    // A wheel gesture is bound to the canvas. Keep its place in the node
+    // list stable when the renderer fills in the first high-resolution tile.
+    let empty = || el().size(0., 0.).absolute(0., 0.);
+    let detail = if let Some((region, pix)) = s.doc.raster.detail(s.index()) {
+        let [dx, dy, dw, dh] = p.place(region);
+        el().size(dw, dh).absolute(dx, dy).pixels(pix)
+    } else {
+        empty()
+    };
+    let viewport = viewport.child(detail.key("detail"));
     let mut shape = ink(&sheet.marks, p);
     if let Some(point) = s.doc.board.cursor {
         let [x, y] = p.screen(point);
@@ -80,24 +86,26 @@ pub fn view(s: &State, w: f32, h: f32, dpi: f32) -> El {
             }
         })
         .on_wheel(|s: &mut State, e, _| {
-            s.zoom([e.x, e.y], (e.dy * 0.004).exp());
+            if (0. ..=s.area[0]).contains(&e.x) && (0. ..=s.area[1]).contains(&e.y) {
+                s.zoom([e.x, e.y], (e.dy * 0.004).exp());
+            }
             true
         })
         .on_drag(|s: &mut State, d, tx| s.drag(d, tx));
-    let mut base = el()
+    let base = el()
         .key("stage")
         .size(w, h)
         .center()
         .clip_rounded(0.)
         .fill(c(STAGE));
-    if x >= 0. && y >= 0. && x + pw <= width + 0.01 && y + ph <= height + 0.01 {
-        base = base.child(
-            el().key("shadow")
-                .size(pw, ph)
-                .absolute((w - width) * 0.5 + x, (h - height) * 0.5 + y)
-                .fill(c(PANEL))
-                .shadow(5., 14., Color::BLACK.alpha(0.32)),
-        );
-    }
-    base.child(viewport.child(marks))
+    let shadow = if x >= 0. && y >= 0. && x + pw <= width + 0.01 && y + ph <= height + 0.01 {
+        el().size(pw, ph)
+            .absolute((w - width) * 0.5 + x, (h - height) * 0.5 + y)
+            .fill(c(PANEL))
+            .shadow(5., 14., Color::BLACK.alpha(0.32))
+    } else {
+        empty()
+    };
+    base.child(shadow.key("shadow"))
+        .child(viewport.child(marks))
 }

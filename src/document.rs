@@ -1,7 +1,7 @@
 //! Immutable source snapshot, PDF page geometry and bounded region rendering.
 use pdfium_render::prelude::{
-    PdfBitmap, PdfBitmapFormat, PdfDocument, PdfRenderConfig, Pdfium, PdfiumError,
-    PdfiumInternalError,
+    PdfBitmap, PdfBitmapFormat, PdfDocument, PdfDocumentMetadataTagType, PdfPage, PdfRect,
+    PdfRenderConfig, Pdfium, PdfiumError, PdfiumInternalError,
 };
 use resvg::{
     tiny_skia::{Color, IntSize, Pixmap, Transform},
@@ -95,7 +95,48 @@ fn pdfium() -> Result<&'static Pdfium, String> {
         .map_err(Clone::clone)
 }
 
-fn pdf_sheet(page: &pdfium_render::prelude::PdfPage<'_>, number: usize) -> Result<Sheet, String> {
+// TSDraft's plain ARCH D layout and plan-set example plot the sheet ID as
+// text. Require both field captions in their template cells before using it.
+// The rectangles below are in paper inches, from the drawing's bottom left.
+fn tsdraft_fields(page: &PdfPage<'_>) -> Option<(String, Option<String>)> {
+    if (page.width().value - 2592.).abs() > 0.5 || (page.height().value - 1728.).abs() > 0.5 {
+        return None;
+    }
+    let text = page.text().ok()?;
+    let cell = |left: f32, bottom: f32, right: f32, top: f32| {
+        text.inside_rect(PdfRect::new_from_values(
+            bottom * 72.,
+            left * 72.,
+            top * 72.,
+            right * 72.,
+        ))
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+    };
+    let (label, title) = if cell(32., 7.8, 35.5, 8.1) == "SHEET TITLE"
+        && cell(32., 3.7, 35.5, 4.) == "SHEET NUMBER"
+    {
+        (cell(32., 1.1, 35.5, 3.6), cell(32., 5., 35.5, 7.77))
+    } else if cell(31., 2.68, 35.5, 2.9) == "SHEET TITLE" && cell(33.75, 1.86, 35.5, 2.1) == "SHEET"
+    {
+        (cell(33.75, 0.5, 35.5, 1.85), cell(31., 2.1, 35.5, 2.65))
+    } else {
+        return None;
+    };
+    if label.len() > 24
+        || !label.chars().any(|c| c.is_ascii_digit())
+        || !label
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "-._".contains(c))
+    {
+        return None;
+    }
+    let named = title.chars().any(|c| c.is_alphabetic());
+    Some((label, named.then_some(title)))
+}
+
+fn pdf_sheet(page: &PdfPage<'_>, number: usize) -> Result<Sheet, String> {
     let size = [page.width().value, page.height().value];
     let label = page
         .label()
@@ -169,6 +210,10 @@ impl Plan {
             if count > 10000 {
                 return Err("Open a set of 10,000 sheets or fewer.".into());
             }
+            let tsdraft = doc
+                .metadata()
+                .get(PdfDocumentMetadataTagType::Producer)
+                .is_some_and(|p| p.value().eq_ignore_ascii_case("tsdraft"));
             let mut sheets = Vec::with_capacity(count as usize);
             for index in 0..count {
                 let page = doc
@@ -198,6 +243,19 @@ impl Plan {
                     let title = t.trim_matches([' ', char::from(0)]);
                     if !title.is_empty() && title != s.label {
                         s.title = Some(title.into());
+                    }
+                }
+            }
+            // TSDraft often uses just the sheet ID for both the bookmark and
+            // page label. Never replace conflicting explicit metadata.
+            if tsdraft {
+                for s in sheets.iter_mut().filter(|s| s.title.is_none()) {
+                    if let Ok(page) = doc.pages().get((s.number - 1) as i32)
+                        && let Some((id, title)) = tsdraft_fields(&page)
+                        && (s.label == id || page.label().is_none_or(|l| l.trim().is_empty()))
+                    {
+                        s.label = id;
+                        s.title = title;
                     }
                 }
             }
