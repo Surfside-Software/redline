@@ -15,6 +15,7 @@ install -d "$app/bin" "$data/applications" "$data/icons/hicolor/scalable/apps"
 install -m755 "$binary" "$app/bin/redline.new"
 mv -f "$app/bin/redline.new" "$app/bin/redline"
 cp -R assets/notices "$app/"
+install -m644 LICENSE "$app/LICENSE"
 install -m644 assets/redline.svg "$data/icons/hicolor/scalable/apps/$app_id.svg"
 cat > "$data/applications/$app_id.desktop" <<EOF
 [Desktop Entry]

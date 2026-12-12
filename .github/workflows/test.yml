@@ -47,8 +47,8 @@ jobs:
         run: |
           mkdir -p dist/assets dist/docs
           cp -R assets/notices dist/assets/
-          cp README.md RESEARCH.md dist/
-          cp docs/review.png dist/docs/
+          cp LICENSE README.md RESEARCH.md dist/
+          cp docs/review.png docs/demo.webp dist/docs/
           if [[ "$RUNNER_OS" == Windows ]]; then
             cp target/release/redline.exe dist/
           else
