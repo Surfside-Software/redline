@@ -522,7 +522,7 @@ fn interrupted_mic_and_unavailable_destination_can_be_retried() {
     assert_eq!(fs::read_dir(&folder).unwrap().count(), 1);
     assert!(recovery.join("review.mp4").is_file());
     assert_eq!(fs::read_dir(&recovery).unwrap().count(), 1);
-    drop(rt);
+    rt.state.on_close();
     assert!(!recovery.exists());
 }
 

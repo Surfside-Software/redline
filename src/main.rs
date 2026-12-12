@@ -235,6 +235,12 @@ impl State {
     fn unsaved(&self) -> bool {
         self.doc.edited_since_export && self.doc.draft_error.is_some()
     }
+    fn on_close(&mut self) {
+        // Rune fast-exits after its native close hooks, skipping Drop on State.
+        // Completed previews are temporary. An undelivered take still has
+        // TempDir cleanup disabled so its recovery material survives.
+        self.scratch = None;
+    }
     fn request_close(&mut self) -> CloseResponse {
         if self.session.is_some() || self.export.is_some() {
             self.dialog = Dialog::Close;
@@ -465,6 +471,7 @@ fn main() -> Result<(), String> {
     spec.with_state(state)
         .args(native_args)
         .on_close_request(|s, _| s.request_close())
+        .on_close(|s, _| s.on_close())
         .run();
     Ok(())
 }
