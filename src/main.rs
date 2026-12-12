@@ -59,9 +59,16 @@ impl State {
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
             .as_millis();
-        let dir = self.output.join(format!("review-{stamp}"));
         fs::create_dir_all(&self.output)?;
-        fs::create_dir(&dir)?;
+        let mut dir = self.output.join(format!("review-{stamp}"));
+        let mut suffix = 0;
+        while let Err(error) = fs::create_dir(&dir) {
+            if error.kind() != std::io::ErrorKind::AlreadyExists {
+                return Err(error);
+            }
+            suffix += 1;
+            dir = self.output.join(format!("review-{stamp}-{suffix}"));
+        }
         fs::write(dir.join("sheet.svg"), &self.plan.source)?;
         let mic = Recorder::to_file(dir.join("voice.wav"));
         let review = Review::new(self.plan.size, self.page.clone());

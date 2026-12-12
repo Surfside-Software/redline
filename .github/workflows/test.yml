@@ -20,7 +20,6 @@ jobs:
       - run: cargo fmt --check
       - run: cargo build --locked
       - run: cargo test --locked
-      - run: cargo run --locked -- --snap target/redline.png
       - if: runner.os == 'Windows'
         shell: pwsh
         run: |
@@ -28,3 +27,4 @@ jobs:
             choco install ffmpeg -y --no-progress
           }
       - run: cargo test --locked narrated_review -- --ignored
+      - run: cargo run --locked -- --snap target/redline.png

@@ -92,6 +92,7 @@ fn narrated_review() {
     }
     rt.frame(0.25);
     rt.wheel_event(rune::WheelEvent::new(0., 100.).at(x, y));
+    rt.frame(0.);
     rt.frame(2.);
     rt.click("record");
     let result = rt
