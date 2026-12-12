@@ -1,0 +1,25 @@
+[package]
+name = "redline"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+rune = { git = "https://github.com/anomalyco/rune", rev = "cae852d8eabd084f5cc92059277c3b0fa2ec137d" }
+rune-media = { git = "https://github.com/anomalyco/rune", rev = "cae852d8eabd084f5cc92059277c3b0fa2ec137d" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+resvg = "0.50"
+
+[profile.dev.package."tiny-skia@0.12.0"]
+opt-level = 2
+
+[patch.crates-io]
+winit = { git = "https://github.com/anomalyco/rune", rev = "cae852d8eabd084f5cc92059277c3b0fa2ec137d" }
+sctk-adwaita = { git = "https://github.com/anomalyco/rune", rev = "cae852d8eabd084f5cc92059277c3b0fa2ec137d" }
+parley_engine = { git = "https://github.com/anomalyco/rune", rev = "cae852d8eabd084f5cc92059277c3b0fa2ec137d" }
+wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "cae852d8eabd084f5cc92059277c3b0fa2ec137d" }
+naga = { git = "https://github.com/anomalyco/rune", rev = "cae852d8eabd084f5cc92059277c3b0fa2ec137d" }
+
+[profile.dev]
+debug = 0

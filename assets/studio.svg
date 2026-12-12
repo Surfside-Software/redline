@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1280" height="720" viewBox="0 0 1280 720">
+  <rect width="1280" height="720" fill="#fff"/>
+  <g stroke="#8394a0" fill="none">
+    <path d="M35 35H1245V685H35Z M35 595H1245 M830 595V685 M1090 595V685"/>
+    <path d="M128 123V68 M640 123V68 M1152 123V68 M128 85H1152 M120 93l16-16 M632 93l16-16 M1144 93l16-16"/>
+    <path d="M160 160h190v90H160z M160 302h190v90H160z M680 160h435v47H680z M790 290h210v110H790z"/>
+    <path d="M404 510v-90a90 90 0 0 1 90 90 M640 409h-90a90 90 0 0 1 90-90 M940 510v-90a90 90 0 0 1 90 90"/>
+  </g>
+  <g stroke="#223447" fill="none" stroke-width="10">
+    <path d="M404 510H128V128H1152V510H1030 M940 510H494 M640 128V319 M640 409V510"/>
+  </g>
+  <g stroke="#116579" stroke-width="3" fill="white">
+    <defs><g id="duplex"><circle r="12"/><path d="M-4 -15V15 M4 -15V15"/></g></defs>
+    <use xlink:href="#duplex" x="380" y="143"/><use xlink:href="#duplex" x="550" y="143"/>
+    <use xlink:href="#duplex" x="750" y="143"/><use xlink:href="#duplex" x="1030" y="143"/>
+    <use xlink:href="#duplex" x="710" y="495"/>
+  </g>
+  <g font-family="DejaVu Sans, Arial, sans-serif" font-size="18" fill="#223447">
+    <text x="350" y="73">16'-0"</text><text x="860" y="73">16'-0"</text>
+    <text x="395" y="282">101   STUDIO</text><text x="828" y="352">102   LAB</text>
+    <text x="60" y="630" fill="#116579" font-size="14">REDLINE   /   SAMPLE SET</text>
+    <text x="60" y="664" font-size="25">Studio renovation</text><text x="852" y="648">POWER PLAN</text>
+    <text x="1124" y="652" font-size="30">E-101</text>
+  </g>
+</svg>
