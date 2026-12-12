@@ -60,7 +60,7 @@ impl State {
     }
 
     fn erase_at(&mut self, p: Point) {
-        let tolerance = 6. / self.projection().scale;
+        let projection = self.projection();
         if let Some(m) = self
             .doc
             .board
@@ -68,7 +68,7 @@ impl State {
             .marks
             .iter()
             .rev()
-            .find(|m| m.hit(p, tolerance))
+            .find(|m| m.hit(p, 6., projection))
         {
             self.remove(m.id);
         }
@@ -121,16 +121,18 @@ impl State {
     }
 
     fn make_mark(&self, p: Point) -> Mark {
+        let projection = self.projection();
         let width = match self.tool {
             Tool::Note => 2.35,
             Tool::Highlight => WIDTHS[self.width] * 6.,
             _ => WIDTHS[self.width],
-        } / self.projection().scale;
+        } / projection.scale;
         Mark {
             id: self.doc.next_id,
             tool: self.tool,
             rgb: COLORS[self.color],
             width,
+            cloud_zoom: (self.tool == Tool::Cloud).then_some(projection.zoom),
             points: vec![p],
             note: String::new(),
         }
@@ -325,7 +327,7 @@ impl State {
                     .marks
                     .iter()
                     .rev()
-                    .find(|m| m.hit(at, 3. / projection.scale))
+                    .find(|m| m.hit(at, 3., projection))
                     .cloned();
                 self.note(hit.unwrap_or_else(|| self.make_mark(at)), tx);
             }

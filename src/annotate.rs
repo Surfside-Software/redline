@@ -13,7 +13,7 @@ fn numbers(values: impl IntoIterator<Item = f32>) -> Object {
 
 fn annotation(doc: &mut Document, sheet: &Sheet, mark: &Mark) -> Object {
     let [a, b, c, d, e, f] = sheet.to_pdf.expect("PDF transform");
-    let mut paths = mark.paths();
+    let mut paths = mark.geometry(None).paths;
     let mut rect = [
         f32::INFINITY,
         f32::INFINITY,

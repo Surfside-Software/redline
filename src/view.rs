@@ -12,6 +12,7 @@ pub struct View {
 pub struct Projection {
     pub offset: Point,
     pub scale: f32,
+    pub zoom: f32,
     pub paper: Point,
     pub area: Point,
 }
@@ -32,6 +33,7 @@ impl View {
         Projection {
             offset,
             scale,
+            zoom: self.zoom,
             paper,
             area,
         }

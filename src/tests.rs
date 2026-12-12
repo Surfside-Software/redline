@@ -173,6 +173,87 @@ fn drawing_and_navigation_preserve_sheet_coordinates() {
 }
 
 #[test]
+fn cloud_scallops_tighten_on_zoom_and_stay_tight_in_the_pdf() {
+    let (mut rt, dir) = viewer();
+    rt.click("tool-C");
+    draw(&mut rt);
+    let original = rt.state.doc.board.page().marks[0].clone();
+    let fit = rt.state.projection();
+    let full = original.geometry(Some(fit));
+    let crest = |path: &[Point]| *path.iter().min_by(|a, b| a[1].total_cmp(&b[1])).unwrap();
+    let outset = |mark: &Mark, p: Projection| {
+        (mark.bounds()[1] - crest(&mark.geometry(Some(p)).paths[0])[1]) * p.scale
+    };
+
+    rt.state.zoom_center(4.);
+    rt.frame(0.05);
+    let zoomed = rt.state.projection();
+    let detail = original.geometry(Some(zoomed));
+    assert!(detail.paths[0].len() > full.paths[0].len() * 4);
+    assert!((detail.width * zoomed.scale - full.width * fit.scale).abs() < 0.01);
+    assert!(outset(&original, zoomed) < outset(&original, fit));
+    assert!(original.hit(crest(&detail.paths[0]), 0., zoomed));
+    assert!(!original.hit(crest(&full.paths[0]), 6., zoomed));
+    assert_eq!(rt.state.doc.board.page().marks[0], original);
+
+    // The same screen drag made at 400% gets finer scallops even after fitting the sheet.
+    draw(&mut rt);
+    let small = rt.state.doc.board.page().marks[1].clone();
+    let drawn = small.geometry(Some(zoomed));
+    assert!(drawn.paths[0].len() > full.paths[0].len());
+    assert!(outset(&small, zoomed) < 5.);
+    assert_eq!(drawn.paths[0].first(), drawn.paths[0].last());
+    rt.click("fit");
+    assert_eq!(small.geometry(Some(fit)).paths, drawn.paths);
+    let saved = draft::read(&dir.path().join("drafts"), &rt.state.doc.plan)
+        .unwrap()
+        .unwrap();
+    assert_eq!(saved.page().marks[1].geometry(None).paths, drawn.paths);
+    let bytes = annotate::annotated_pdf(&rt.state.doc.plan, &rt.state.doc.board).unwrap();
+    let doc = lopdf::Document::load_mem(&bytes).unwrap();
+    let page = doc.get_pages()[&3];
+    let annotations = doc.get_page_annotations(page).unwrap();
+    let ink = annotations
+        .last()
+        .unwrap()
+        .get(b"InkList")
+        .unwrap()
+        .as_array()
+        .unwrap();
+    assert_eq!(ink[0].as_array().unwrap().len(), 2 * drawn.paths[0].len());
+}
+
+#[test]
+fn long_cloud_at_max_zoom_culls_hidden_arcs_without_joining_across_the_sheet() {
+    let size = [1000., 700.];
+    let view = View {
+        center: [500., 350.],
+        zoom: 64.,
+    }
+    .project(size, size);
+    let cloud = Mark {
+        id: 1,
+        tool: Tool::Cloud,
+        rgb: COLORS[0],
+        width: 3.,
+        cloud_zoom: Some(1.),
+        points: vec![[940., 353.], [60., 347.]],
+        note: String::new(),
+    };
+    let ink = cloud.geometry(Some(view));
+    assert_eq!(ink.paths.len(), 2);
+    for path in ink.paths {
+        for point in path {
+            let [x, y] = view.screen(point);
+            assert!((-40. ..size[0] + 40.).contains(&x));
+            let outset = (y - size[1] / 2.).abs() - 3. * view.scale;
+            assert!((0. ..5.).contains(&outset));
+        }
+    }
+    assert!(!cloud.hit([500., 350.], 6., view));
+}
+
+#[test]
 fn find_sheet_and_attach_feedback_to_the_arrow_itself() {
     let (mut rt, _dir) = viewer();
     key(&mut rt, Key::Command('g'));
@@ -589,6 +670,7 @@ fn pdf_ink_round_trips_cropped_rotated_pages_and_preserves_comments() {
             tool: Tool::Pen,
             rgb: COLORS[0],
             width: 8.,
+            cloud_zoom: None,
             points: vec![[100., 210.], [220., 210.]],
             note: "Verify 3½″".into(),
         });
@@ -649,6 +731,7 @@ fn malformed_draft_never_reaches_canvas() {
         tool: Tool::Pen,
         rgb: COLORS[0],
         width: 1.,
+        cloud_zoom: None,
         points: vec![],
         note: String::new(),
     });

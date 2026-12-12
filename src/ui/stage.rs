@@ -6,9 +6,10 @@ pub(super) fn ink(marks: &[Mark], p: Projection) -> Shape {
     let mut result = Shape::new();
     for m in marks {
         let color = rgb(m.rgb).alpha(m.alpha() as f32 / 255.);
-        for line in m.paths() {
+        let ink = m.geometry(Some(p));
+        for line in ink.paths {
             let points: Vec<_> = line.into_iter().map(|v| p.screen(v)).collect();
-            result = result.stroke(points, (m.width * p.scale).max(0.6), color);
+            result = result.stroke(points, (ink.width * p.scale).max(0.6), color);
         }
     }
     result

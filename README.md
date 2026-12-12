@@ -10,7 +10,7 @@ Launch Redline for a 15-sheet sample. **Open** or drop a PDF or SVG onto the win
 
 - Click a thumbnail, use Page Up and Page Down, or press **Ctrl G** to search page numbers, sheet labels and PDF outline titles. Use the arrow keys and Enter to jump. Redline also reads printed sheet IDs and titles from the standard TSDraft ARCH D and example plan-set title blocks when the PDF has no descriptive bookmarks. Press **B** to hide or show it.
 - Scroll to zoom at the pointer. Right-drag pans with any tool. **F** fits the sheet. 100% means the whole page fits the viewport.
-- Draw with **P** for pen, **M** for highlighter, **A** for arrow, **R** for rectangle, **O** for ellipse or **C** for revision cloud. Select a color and width in the toolbar.
+- Draw with **P** for pen, **M** for highlighter, **A** for arrow, **R** for rectangle, **O** for ellipse or **C** for revision cloud. Select a color and width in the toolbar. Zoom in for tighter cloud scallops around a small detail. The PDF keeps the spacing you drew.
 - Press **N** and click blank space for a numbered pin, or click a stroke to attach a note directly to that mark. Enter submits and Shift Enter adds a line. In **Marks**, locate any mark, add or edit its note, or delete the mark. Clear the text on a shape to remove just its note.
 - Press **H** to pan, **L** for a temporary pointer and **E** to erase. **Ctrl Z** and **Ctrl Shift Z** undo and redo on the current sheet. Press **?** for shortcuts.
 

@@ -36,14 +36,15 @@ fn overlay(dst: &mut Pixmap, board: &Board, p: Projection) {
     for mark in &board.page().marks {
         let [r, g, b] = mark.rgb;
         paint.set_color_rgba8(r, g, b, mark.alpha());
+        let ink = mark.geometry(Some(p));
         let stroke = Stroke {
-            width: (mark.width * p.scale).max(0.25),
+            width: (ink.width * p.scale).max(0.25),
             line_cap: LineCap::Round,
             line_join: LineJoin::Round,
             ..Default::default()
         };
         let mut path = PathBuilder::new();
-        for line in mark.paths() {
+        for line in ink.paths {
             let mut iter = line.into_iter().map(|v| p.screen(v));
             if let Some([x, y]) = iter.next() {
                 path.move_to(x, y);

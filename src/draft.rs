@@ -29,7 +29,7 @@ pub fn read(root: &Path, plan: &Plan) -> Result<Option<Board>, String> {
         Err(e) => return Err(e.to_string()),
         Ok(f) => f,
     };
-    let board: Board = serde_json::from_reader(BufReader::new(f)).map_err(|e| e.to_string())?;
+    let mut board: Board = serde_json::from_reader(BufReader::new(f)).map_err(|e| e.to_string())?;
     let mut ids = HashSet::new();
     let valid = board.layers.len() == plan.sheets.len()
         && (1..=board.layers.len()).contains(&board.active_page)
@@ -47,6 +47,7 @@ pub fn read(root: &Path, plan: &Plan) -> Result<Option<Board>, String> {
                         && !matches!(m.tool, Tool::Pan | Tool::Eraser | Tool::Pointer)
                         && m.width > 0.
                         && m.width < 1e8
+                        && m.cloud_zoom.is_none_or(|z| (0.35..=64.).contains(&z))
                         && !m.points.is_empty()
                         && m.points
                             .iter()
@@ -54,6 +55,14 @@ pub fn read(root: &Path, plan: &Plan) -> Result<Option<Board>, String> {
                 })
         });
     if valid {
+        // Before clouds recorded their drawing zoom, only the saved view was available.
+        for layer in &mut board.layers {
+            for mark in &mut layer.marks {
+                if mark.tool == Tool::Cloud {
+                    mark.cloud_zoom.get_or_insert(layer.view.zoom);
+                }
+            }
+        }
         Ok(Some(board))
     } else {
         Err("Draft does not match this plan.".into())
