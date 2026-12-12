@@ -397,15 +397,8 @@ fn main() -> Result<(), String> {
     rune::set_app_icon_resource(1);
     #[cfg(not(windows))]
     rune::set_app_icon(include_bytes!("../assets/redline.png").to_vec())?;
-    let mut args = std::env::args_os().skip(1).peekable();
-    let path = if args
-        .peek()
-        .is_some_and(|v| !v.to_string_lossy().starts_with('-'))
-    {
-        args.next().map(PathBuf::from)
-    } else {
-        None
-    };
+    let mut args = std::env::args_os().skip(1);
+    let mut path = None;
     let mut page = None;
     let mut native_args = Vec::new();
     let mut headless = false;
@@ -427,6 +420,13 @@ fn main() -> Result<(), String> {
             "--help" | "-h" => {
                 println!("redline [plan.pdf | drawing.svg] [--page N] [--output DIRECTORY]");
                 return Ok(());
+            }
+            // A plan may precede or follow our options. After the first Rune
+            // flag, forward its operands (such as a snapshot path) untouched.
+            value if native_args.is_empty() && !value.starts_with('-') => {
+                if path.replace(PathBuf::from(arg)).is_some() {
+                    return Err("Open one plan at a time.".into());
+                }
             }
             _ => {
                 headless |= arg == "--snap" || arg == "--script";

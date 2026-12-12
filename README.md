@@ -48,6 +48,7 @@ To build from source, install stable Rust, a native toolchain (MSVC with the Win
 cargo build --release --locked
 cargo run --release --locked
 cargo run --release --locked -- "path/to/plan set.pdf" --page 3
+cargo run --release --locked -- --output reviews "path/to/plan set.pdf"
 ```
 
 ## Verify
