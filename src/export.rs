@@ -1,82 +1,159 @@
-use crate::{plan::Plan, review::*};
+//! Replay the plan viewport at the microphone clock. Window chrome, dialogs and
+//! other apps never enter the recording.
+use crate::{
+    document::Plan,
+    review::{Board, Timeline},
+    view::Projection,
+};
 use resvg::tiny_skia::*;
 use std::{
-    io::{self, Write},
+    io::Write,
     path::Path,
     process::{Command, Stdio},
 };
 
 const FPS: u64 = 24;
 
-fn frame(plan: &Plan, page: &Page, output: &mut Pixmap) {
-    output.fill(Color::from_rgba8(33, 43, 55, 255));
-    let [x, y] = page.view.offset;
-    let sx = page.view.scale * plan.size[0] / plan.image.width() as f32;
-    let sy = page.view.scale * plan.size[1] / plan.image.height() as f32;
-    let transform = Transform::from_row(sx, 0., 0., sy, x, y);
-    let sampling = PixmapPaint {
-        quality: FilterQuality::Bilinear,
-        ..Default::default()
-    };
-    output.draw_pixmap(0, 0, plan.image.as_ref(), &sampling, transform, None);
-    let mut paint = Paint::default();
-    paint.set_color_rgba8(224, 45, 67, 255);
-    let stroke = Stroke {
-        width: 4.,
-        line_cap: LineCap::Round,
-        line_join: LineJoin::Round,
-        ..Default::default()
-    };
-    for points in &page.strokes {
-        let mut path = PathBuilder::new();
-        let mut screen = points.iter().map(|&p| page.view.screen(p));
-        if let Some([x, y]) = screen.next() {
-            path.move_to(x, y);
-            path.line_to(x, y);
-            for [x, y] in screen {
-                path.line_to(x, y);
-            }
-        }
-        if let Some(path) = path.finish() {
-            output.stroke_path(&path, &paint, &stroke, Transform::identity(), None);
-        }
-    }
-    if let Some(p) = page.pointer {
-        let [x, y] = page.view.screen(p);
-        if let Some(dot) = PathBuilder::from_circle(x, y, 8.) {
-            paint.set_color_rgba8(0, 140, 198, 210);
-            output.fill_path(&dot, &paint, FillRule::Winding, Transform::identity(), None);
-        }
-    }
-}
-
-// Replay in timestamp order. For a stationary viewport, reuse the last frame.
-fn replay(review: &Review, plan: &Plan, mut sink: impl Write) -> io::Result<()> {
-    let mut page = review.initial.clone();
-    let mut events = review.events.iter().peekable();
-    let mut output = Pixmap::new(W, H).unwrap();
-    let count = (review.duration_ms * FPS).div_ceil(1000).max(1);
-    for i in 0..count {
-        let ms = if i + 1 == count {
-            review.duration_ms
-        } else {
-            i * 1000 / FPS
-        };
-        let mut dirty = i == 0;
-        while let Some(event) = events.next_if(|e| e.ms <= ms) {
-            page.apply(event.change);
-            dirty = true;
-        }
-        if dirty {
-            frame(plan, &page, &mut output);
-        }
-        sink.write_all(output.data())?;
+fn background(plan: &Plan, index: usize, p: Projection, dst: &mut Pixmap) -> Result<(), String> {
+    dst.fill(Color::from_rgba8(34, 37, 42, 255));
+    if let Some(region) = p.region(1., 0) {
+        let pix = plan.render(index, region)?;
+        let [x, y, _, _] = p.place(region);
+        dst.draw_pixmap(
+            x.round() as i32,
+            y.round() as i32,
+            pix.as_ref(),
+            &PixmapPaint::default(),
+            Transform::identity(),
+            None,
+        );
     }
     Ok(())
 }
 
-pub fn video(dir: &Path, review: &Review, plan: &Plan) -> Result<(), String> {
-    let mut child = Command::new("ffmpeg")
+fn overlay(dst: &mut Pixmap, board: &Board, p: Projection) {
+    let mut paint = Paint::default();
+    for mark in &board.page().marks {
+        let [r, g, b] = mark.rgb;
+        paint.set_color_rgba8(r, g, b, mark.alpha());
+        let stroke = Stroke {
+            width: (mark.width * p.scale).max(0.25),
+            line_cap: LineCap::Round,
+            line_join: LineJoin::Round,
+            ..Default::default()
+        };
+        let mut path = PathBuilder::new();
+        for line in mark.paths() {
+            let mut iter = line.into_iter().map(|v| p.screen(v));
+            if let Some([x, y]) = iter.next() {
+                path.move_to(x, y);
+            }
+            for [x, y] in iter {
+                path.line_to(x, y);
+            }
+        }
+        if let Some(path) = path.finish() {
+            dst.stroke_path(&path, &paint, &stroke, Transform::identity(), None);
+        }
+    }
+    if let Some(point) = board.cursor {
+        let [x, y] = p.screen(point);
+        for (radius, rgba) in [
+            (15., [0, 114, 227, 52]),
+            (7., [255, 255, 255, 255]),
+            (5., [0, 104, 232, 255]),
+        ] {
+            if let Some(dot) = PathBuilder::from_circle(x, y, radius) {
+                paint.set_color_rgba8(rgba[0], rgba[1], rgba[2], rgba[3]);
+                dst.fill_path(&dot, &paint, FillRule::Winding, Transform::identity(), None);
+            }
+        }
+    }
+}
+
+pub fn preview(plan: &Plan, board: &Board, page: usize) -> Result<Vec<u8>, String> {
+    let size = plan.sheets[page - 1].size;
+    let region = crate::document::Region::fit(size, 2400);
+    let mut pix = plan.render(page - 1, region)?;
+    let p = crate::view::View::fit(size).project(size, region.size.map(|v| v as f32));
+    let mut state = Board::new(&plan.sheets);
+    state.active_page = page;
+    state.layers[page - 1] = board.layers[page - 1].clone();
+    overlay(&mut pix, &state, p);
+    pix.encode_png().map_err(|e| e.to_string())
+}
+
+fn replay(timeline: &Timeline, plan: &Plan, mut sink: impl Write) -> Result<(), String> {
+    let mut board = timeline.initial.clone();
+    let mut events = timeline.events.iter().peekable();
+    let [w, h] = timeline.viewport;
+    let mut base = Pixmap::new(w, h).ok_or("Invalid recording dimensions")?;
+    let mut output = base.clone();
+    let mut last_view = None;
+    let count = (timeline.duration_ms * FPS).div_ceil(1000).max(1);
+    for i in 0..count {
+        let ms = if i + 1 == count {
+            timeline.duration_ms
+        } else {
+            i * 1000 / FPS
+        };
+        let mut changed = i == 0;
+        while let Some(e) = events.next_if(|e| e.ms <= ms) {
+            board.apply(e.page, &e.change);
+            changed = true;
+        }
+        if changed {
+            let view = board.page().view;
+            let index = board.index();
+            let p = view.project(plan.sheets[index].size, [w as f32, h as f32]);
+            if last_view != Some((index, view)) {
+                background(plan, index, p, &mut base)?;
+                last_view = Some((index, view));
+            }
+            output.data_mut().copy_from_slice(base.data());
+            overlay(&mut output, &board, p);
+        }
+        sink.write_all(output.data())
+            .map_err(|e| format!("Could not write video frame. {e}"))?;
+    }
+    Ok(())
+}
+
+fn ffmpeg() -> Command {
+    let mut command = Command::new("ffmpeg");
+    if let Ok(path) = std::env::current_exe() {
+        let local = path.with_file_name(if cfg!(windows) {
+            "ffmpeg.exe"
+        } else {
+            "ffmpeg"
+        });
+        if local.is_file() {
+            command = Command::new(local);
+        }
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x08000000);
+    }
+    command
+}
+
+pub fn check_encoder() -> Result<(), String> {
+    let info = ffmpeg()
+        .args(["-hide_banner", "-encoders"])
+        .output()
+        .map_err(|e| format!("Recording needs FFmpeg on PATH or beside Redline. {e}"))?;
+    let encoders = String::from_utf8_lossy(&info.stdout);
+    if !info.status.success() || !encoders.contains(" libx264 ") || !encoders.contains(" aac ") {
+        return Err("Install FFmpeg with the libx264 and AAC encoders to record.".into());
+    }
+    Ok(())
+}
+
+pub fn video(dir: &Path, timeline: &Timeline, plan: &Plan) -> Result<(), String> {
+    let [w, h] = timeline.viewport;
+    let mut child = ffmpeg()
         .current_dir(dir)
         .args([
             "-hide_banner",
@@ -89,7 +166,7 @@ pub fn video(dir: &Path, review: &Review, plan: &Plan) -> Result<(), String> {
             "-pix_fmt",
             "rgba",
             "-s",
-            &format!("{W}x{H}"),
+            &format!("{w}x{h}"),
             "-framerate",
             &FPS.to_string(),
             "-i",
@@ -112,12 +189,12 @@ pub fn video(dir: &Path, review: &Review, plan: &Plan) -> Result<(), String> {
         ])
         .stdin(Stdio::piped())
         .spawn()
-        .map_err(|e| format!("Cannot start FFmpeg ({e})"))?;
-    let result = replay(review, plan, child.stdin.take().unwrap());
+        .map_err(|e| format!("Cannot start FFmpeg. {e}"))?;
+    let result = replay(timeline, plan, child.stdin.take().unwrap());
     let status = child.wait().map_err(|e| e.to_string())?;
     if !status.success() {
-        return Err(format!("FFmpeg exited with {status}"));
+        return Err(format!("FFmpeg could not encode the review ({status})."));
     }
-    result.map_err(|e| e.to_string())?;
+    result?;
     std::fs::rename(dir.join("rendering.mp4"), dir.join("review.mp4")).map_err(|e| e.to_string())
 }

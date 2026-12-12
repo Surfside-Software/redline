@@ -1,155 +1,518 @@
-use crate::{State, review::*};
-use rune::{
-    Color, Cursor, Cx, El, LineCap, Phase, PointerButton, Shape, canvas, col, el, row, text,
-    tok::type_,
-};
+mod dialogs;
+mod icons;
+mod rail;
+mod stage;
+use crate::{COLORS, Dialog, State, WIDTHS, ink::Tool};
+use icons::*;
+use rune::{Color, Cursor, Cx, El, Icon, TextStyle, Tx, col, el, icon, row, text};
+use rune_media::RecorderState;
 
-fn button(key: &'static str, label: &'static str, bg: u32, f: fn(&mut State)) -> El {
-    el().key(key)
-        .role("button")
-        .label(label)
-        .h(34.)
-        .px(15.)
-        .radius(6.)
-        .center()
-        .cursor(Cursor::Pointer)
-        .fill(Color::srgb(bg))
-        .hover(Color::WHITE.alpha(0.14))
-        .on_press(move |s: &mut State| f(s))
-        .child(text(label).font(type_::TITLE).color(Color::WHITE))
+const HEADER: f32 = 60.;
+const BAR: f32 = 53.;
+const FOOT: f32 = 42.;
+const EDGE: f32 = 18.;
+const PANEL: u32 = 0x191c21;
+const SURFACE: u32 = 0x21252b;
+const STAGE: u32 = 0x30353c;
+const FIELD: u32 = 0x30353c;
+const LINE: u32 = 0x393e46;
+const WHITE: u32 = 0xf6f7fa;
+const INK: u32 = 0xd3d8df;
+const MUTED: u32 = 0xa5aeba;
+const ACCENT: u32 = 0xff6879;
+const RED: u32 = 0xcb243e;
+const TINT: u32 = 0x492933;
+const GREEN: u32 = 0x6bd7a7;
+
+fn c(hex: u32) -> Color {
+    Color::srgb(hex)
+}
+fn rgb([r, g, b]: [u8; 3]) -> Color {
+    Color::srgb_u8(r, g, b)
+}
+fn label(t: impl Into<String>, size: f32, weight: f32, color: u32) -> El {
+    text(t.into())
+        .font(TextStyle::new(size, weight))
+        .color(c(color))
+}
+fn gap() -> El {
+    el().grow(1.)
+}
+fn divider() -> El {
+    el().size(1., 22.).fill(c(LINE))
+}
+fn rule() -> El {
+    el().w_full().h(1.).fill(c(LINE))
+}
+fn symbol(i: &'static Icon, size: f32, color: u32) -> El {
+    icon(i, size).color(c(color))
 }
 
-fn ink(page: &Page, k: f32) -> Shape {
-    let mut shape = Shape::new();
-    let red = Color::srgb(0xe02d43);
-    for stroke in &page.strokes {
-        let points: Vec<_> = stroke
-            .iter()
-            .map(|&p| page.view.screen(p).map(|v| v * k))
-            .collect();
-        if let [p] = points.as_slice() {
-            shape = shape.line(*p, *p, 4. * k, LineCap::Round, red);
+fn action(
+    key: impl Into<String>,
+    hint: impl Into<String>,
+    enabled: bool,
+    press: impl Fn(&mut State, &mut Tx) + 'static,
+) -> El {
+    let hint = hint.into();
+    let button = row()
+        .key(key.into())
+        .role("button")
+        .label(hint.clone())
+        .help(hint)
+        .center()
+        .focusable(enabled)
+        .focus_ring(2., 2., c(ACCENT))
+        .radius(6.);
+    if enabled {
+        button
+            .cursor(Cursor::Pointer)
+            .hover(Color::WHITE.alpha(0.08))
+            .on_press(press)
+    } else {
+        button.opacity(0.4)
+    }
+}
+
+fn button(
+    key: &str,
+    title: &str,
+    glyph: &'static Icon,
+    primary: bool,
+    enabled: bool,
+    press: impl Fn(&mut State, &mut Tx) + 'static,
+) -> El {
+    let mut b = action(key, title, enabled, press)
+        .h(34.)
+        .px(13.)
+        .gap(8.)
+        .fill(c(if primary { RED } else { FIELD }))
+        .child(symbol(glyph, 17., WHITE))
+        .child(label(title, 13., 600., WHITE));
+    if !primary {
+        b = b.border(1., c(0x464c55));
+    }
+    b
+}
+
+fn square(
+    key: &str,
+    title: &str,
+    glyph: &'static Icon,
+    enabled: bool,
+    press: impl Fn(&mut State, &mut Tx) + 'static,
+) -> El {
+    action(key, title, enabled, press)
+        .size(32., 32.)
+        .child(symbol(glyph, 18., INK))
+}
+
+fn recording(s: &State, compact: bool) -> El {
+    let mut bar = row().items_center().gap(8.);
+    if let Some(take) = &s.session {
+        let state = take.mic.state();
+        let paused = state == RecorderState::Paused;
+        let t = take.mic.elapsed() as u64;
+        let value = if state == RecorderState::Starting {
+            "Starting…".into()
         } else {
-            shape = shape.stroke(points, 4. * k, red);
+            format!("{:02}:{:02}", t / 60, t % 60)
+        };
+        let level = take.mic.level().meter();
+        bar = bar
+            .child(
+                el().size(9., 9.)
+                    .radius(5.)
+                    .fill(c(if paused { MUTED } else { ACCENT })),
+            )
+            .child(label(value, 14., 650., WHITE).w(60.));
+        if !compact {
+            let mut meter = row().gap(2.).items_center().px(5.);
+            for i in 0..12 {
+                meter = meter.child(el().size(3., 13.).radius(1.).fill(c(
+                    if !paused && (i as f32) < level * 12. {
+                        GREEN
+                    } else {
+                        LINE
+                    },
+                )));
+            }
+            bar = bar.child(symbol(&MIC, 16., MUTED)).child(meter);
+        }
+        bar.child(
+            square(
+                "pause",
+                if paused {
+                    "Resume  ·  Space"
+                } else {
+                    "Pause  ·  Space"
+                },
+                if paused { &PLAY } else { &PAUSE },
+                true,
+                |s, _| s.pause(),
+            )
+            .fill(c(FIELD)),
+        )
+        .child(
+            action(
+                "record",
+                "Finish recording and export  ·  Ctrl R",
+                true,
+                |s, _| s.toggle(),
+            )
+            .h(34.)
+            .px(15.)
+            .gap(8.)
+            .fill(c(RED))
+            .child(el().size(10., 10.).radius(2.).fill(Color::WHITE))
+            .child(label("Finish", 13., 600., WHITE)),
+        )
+    } else {
+        let enabled = !s.busy();
+        bar.child(
+            action(
+                "record",
+                "Record viewport and microphone  ·  Ctrl R",
+                enabled,
+                |s, _| s.toggle(),
+            )
+            .h(34.)
+            .px(14.)
+            .gap(9.)
+            .fill(c(SURFACE))
+            .border(1., c(0x464c55))
+            .child(el().size(10., 10.).radius(6.).fill(c(0xff4d61)))
+            .child(label("Record", 13., 600., WHITE)),
+        )
+        .child(button(
+            "export",
+            if s.export.is_some() {
+                "Exporting…"
+            } else {
+                "Export review"
+            },
+            &EXPORT,
+            true,
+            enabled,
+            |s, _| s.package(),
+        ))
+    }
+}
+
+fn header(s: &State, w: f32) -> El {
+    let compact = w < 990.;
+    let mut head = row()
+        .size(w, HEADER)
+        .items_center()
+        .px(if compact { 12. } else { 18. })
+        .gap(14.)
+        .fill(c(PANEL));
+    let mut brand = row()
+        .items_center()
+        .gap(7.)
+        .child(symbol(&LOGO, 30., 0xff415b));
+    if !compact {
+        brand = brand.child(label("Redline", 19., 730., WHITE));
+    }
+    head = head.child(brand).child(divider()).child(
+        action(
+            "open",
+            "Open PDF or SVG  ·  Ctrl O",
+            !s.locked(),
+            State::open,
+        )
+        .px(9.)
+        .h(34.)
+        .gap(8.)
+        .child(symbol(&FOLDER, 18., INK))
+        .child(label("Open", 13., 550., INK)),
+    );
+    let mut name = row().items_center().gap(9.).grow(1.).min_w(0.);
+    name = name.child(
+        label(&s.doc.name, 14., 580., WHITE)
+            .truncate_fade()
+            .help(&s.doc.name),
+    );
+    if s.doc.sample && !compact {
+        name = name.child(
+            el().radius(4.)
+                .fill(c(FIELD))
+                .px(7.)
+                .h(21.)
+                .center()
+                .child(label("Sample", 11.5, 580., INK)),
+        );
+    }
+    head.child(name).child(recording(s, compact)).child(square(
+        "settings",
+        "Review settings",
+        &SETTINGS,
+        !s.locked(),
+        |s, _| s.dialog = Dialog::Settings,
+    ))
+}
+
+fn tools(s: &State, w: f32) -> El {
+    let compact = w < 900.;
+    let size = if compact { 30. } else { 35. };
+    let history = &s.doc.history[s.index()];
+    let mut bar = row()
+        .size(w, BAR)
+        .px(if compact { 9. } else { 16. })
+        .items_center()
+        .gap(if compact { 7. } else { 12. })
+        .fill(c(SURFACE));
+    bar = bar
+        .child(square(
+            "sidebar",
+            "Show or hide sheets  ·  B",
+            &RAIL,
+            true,
+            |s, _| {
+                s.sidebar = !s.sidebar;
+                s.pending_scroll = true;
+            },
+        ))
+        .child(divider())
+        .child(
+            row()
+                .gap(1.)
+                .items_center()
+                .child(square(
+                    "undo",
+                    "Undo  ·  Ctrl Z",
+                    &UNDO,
+                    history.can_undo(),
+                    |s, _| s.undo(false),
+                ))
+                .child(square(
+                    "redo",
+                    "Redo  ·  Ctrl Shift Z",
+                    &REDO,
+                    history.can_redo(),
+                    |s, _| s.undo(true),
+                )),
+        );
+    let mut drawing = row().items_center().gap(if compact { 0. } else { 3. });
+    for t in Tool::ALL {
+        if matches!(t, Tool::Pen | Tool::Eraser) {
+            drawing = drawing.child(
+                el().w(if compact { 3. } else { 9. })
+                    .center()
+                    .child(divider()),
+            );
+        }
+        let active = s.tool == t;
+        let mut b = action(
+            format!("tool-{}", t.key()),
+            format!("{}  ·  {}", t.label(), t.key()),
+            true,
+            move |s, _| s.select(t),
+        )
+        .size(size, 34.);
+        if active {
+            b = b.fill(c(TINT)).border(1., c(0x844353));
+        }
+        drawing = drawing.child(b.child(symbol(
+            icons::tool(t),
+            19.,
+            if active { ACCENT } else { INK },
+        )));
+    }
+    bar = bar.child(divider()).child(drawing).child(gap());
+    let mut palette = row().items_center().gap(if compact { 0. } else { 3. });
+    for (i, color) in COLORS.into_iter().enumerate() {
+        let mut b = action(
+            format!("color-{i}"),
+            ["Red", "Amber", "Yellow", "Green", "Blue"][i],
+            true,
+            move |s, _| s.color = i,
+        )
+        .size(if compact { 24. } else { 26. }, 26.)
+        .radius(13.);
+        if i == s.color {
+            b = b.border(1.5, c(WHITE));
+        }
+        palette = palette.child(b.child(el().size(17., 17.).radius(9.).fill(rgb(color))));
+    }
+    let mut widths = row().items_center().gap(1.);
+    for (i, width) in WIDTHS.into_iter().enumerate() {
+        let mut b = action(
+            format!("width-{i}"),
+            ["Fine", "Medium", "Bold"][i],
+            true,
+            move |s, _| s.width = i,
+        )
+        .size(if compact { 25. } else { 30. }, 30.);
+        if i == s.width {
+            b = b.fill(c(0x3c424b));
+        }
+        widths = widths.child(
+            b.child(
+                el().size(16., width)
+                    .radius(width * 0.5)
+                    .fill(c(if s.width == i { WHITE } else { MUTED })),
+            ),
+        );
+    }
+    bar.child(palette).child(divider()).child(widths)
+}
+
+fn footer(s: &State, w: f32) -> El {
+    let page = s.page();
+    let count = s.doc.plan.sheets.len();
+    let sheet = &s.doc.plan.sheets[page - 1];
+    let zoom = s.doc.board.page().view.zoom;
+    let mut bar = row()
+        .size(w, FOOT)
+        .px(12.)
+        .items_center()
+        .gap(7.)
+        .fill(c(PANEL))
+        .child(square(
+            "prev",
+            "Previous sheet  ·  Page Up",
+            &LEFT,
+            page > 1,
+            |s, _| s.visit(s.page() - 1),
+        ))
+        .child(
+            action("jump", "Go to sheet  ·  Ctrl G", true, State::jump)
+                .h(28.)
+                .px(8.)
+                .gap(6.)
+                .child(label(format!("{page}"), 13., 620., WHITE))
+                .child(label(format!("of {count}"), 13., 500., MUTED)),
+        )
+        .child(square(
+            "next",
+            "Next sheet  ·  Page Down",
+            &RIGHT,
+            page < count,
+            |s, _| s.visit(s.page() + 1),
+        ))
+        .child(divider());
+    if sheet.label != page.to_string() {
+        bar = bar.child(
+            label(&sheet.label, 12.5, 600., INK)
+                .max_w(98.)
+                .truncate_fade(),
+        );
+    }
+    bar = bar.child(gap());
+    let hint = if s.export.is_some() {
+        "Creating review package…"
+    } else if s.loading.is_some() {
+        "Opening plan…"
+    } else if s.session.is_some() {
+        "Recording the plan viewport and microphone"
+    } else if s.doc.draft_error.is_some() {
+        "Draft unavailable · Export to save"
+    } else {
+        match s.tool {
+            Tool::Pan => "Drag to pan",
+            Tool::Pointer => "Point without leaving ink",
+            Tool::Pen => "Drag to draw",
+            Tool::Highlight => "Drag to highlight",
+            Tool::Arrow => "Drag toward the target",
+            Tool::Note => "Click to add or edit a note",
+            Tool::Eraser => "Click or drag across marks to erase",
+            _ => "Drag between opposite corners",
+        }
+    };
+    if w > 900. {
+        bar = bar.child(label(hint, 12., 480., MUTED).truncate_fade());
+        if w > 1140. && !s.busy() && s.session.is_none() {
+            bar = bar.child(label(
+                "·   Right-drag to pan   ·   Scroll to zoom",
+                12.,
+                450.,
+                MUTED,
+            ));
         }
     }
-    shape
-}
-
-fn stage(s: &State, k: f32) -> El {
-    let [w, h] = [W as f32 * k, H as f32 * k];
-    let v = s.page.view;
-    let [x, y] = v.offset;
-    let [pw, ph] = s.plan.size;
-    let paper = el()
-        .pixels(&s.pixels)
-        .size(pw * v.scale * k, ph * v.scale * k)
-        .absolute(x * k, y * k);
-    let marks = canvas(ink(&s.page, k))
-        .key("sheet")
-        .size(w, h)
-        .absolute(0., 0.)
-        .pointer_buttons([PointerButton::Secondary])
-        .on_pointer_move_local(move |s: &mut State, p, _| {
-            if !p.pressing && s.session.is_some() {
-                s.change(Change::Point(s.page.view.sheet([p.x / k, p.y / k])));
-            }
-        })
-        .on_wheel(move |s: &mut State, e, _| {
-            let fit = View::fit(s.plan.size).scale;
-            let zoom = (s.page.view.scale * (e.dy * 0.004).exp()).clamp(fit * 0.5, fit * 16.);
-            s.change(Change::View(s.page.view.zoom([e.x / k, e.y / k], zoom)));
-            true
-        })
-        .on_drag(move |s: &mut State, d, tx| {
-            if tx.button() == PointerButton::Secondary {
-                if d.phase == Phase::Down {
-                    s.pan_start = s.page.view.offset;
-                }
-                let mut view = s.page.view;
-                let [x, y] = s.pan_start;
-                view.offset = if d.cancelled() {
-                    s.pan_start
-                } else {
-                    [x + d.dx / k, y + d.dy / k]
-                };
-                s.change(Change::View(view));
-            } else {
-                let p = s.page.view.sheet([d.x / k, d.y / k]);
-                match d.phase {
-                    Phase::Down => s.change(Change::Begin(p)),
-                    Phase::Up if d.cancelled() => s.change(Change::Undo),
-                    _ => s.change(Change::Ink(p)),
-                }
-            }
-        });
-    el().size(w, h)
-        .fill(Color::srgb(0x212b37))
-        .clip_rounded(3.)
-        .child(paper)
-        .child(marks)
+    bar = bar.child(gap());
+    if s.delivery.is_some() && !s.busy() && s.session.is_none() {
+        bar = bar.child(square(
+            "last-review",
+            "Last review package",
+            &PACKAGE,
+            true,
+            |s, _| s.dialog = Dialog::Delivery,
+        ));
+    }
+    bar.child(square(
+        "zoom-out",
+        "Zoom out  ·  −",
+        &MINUS,
+        zoom > 0.35,
+        |s, _| s.zoom_center(0.8),
+    ))
+    .child(
+        el().w(55.)
+            .center()
+            .child(label(format!("{:.0}%", 100. * zoom), 13., 560., INK)),
+    )
+    .child(square(
+        "zoom-in",
+        "Zoom in  ·  +",
+        &PLUS,
+        zoom < 64.,
+        |s, _| s.zoom_center(1.25),
+    ))
+    .child(
+        action("fit", "Fit sheet  ·  F", true, |s, _| s.fit())
+            .px(8.)
+            .h(30.)
+            .gap(6.)
+            .child(symbol(&FIT, 17., INK))
+            .child(label("Fit sheet", 12.5, 530., INK)),
+    )
+    .child(divider())
+    .child(square(
+        "help",
+        "Keyboard shortcuts  ·  ?",
+        &HELP,
+        true,
+        |s, _| s.dialog = Dialog::Help,
+    ))
 }
 
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     let (w, h) = cx.window_size();
-    let k = ((w - 40.) / W as f32).min((h - 128.) / H as f32).max(0.1);
-    let muted = Color::srgb(0xb3c2d3);
-    let active = s.session.is_some();
-    let (label, bg) = if active {
-        ("Stop & save", 0xc12942)
-    } else if s.export.is_some() {
-        ("Exporting…", 0x394857)
+    let rail = if !s.sidebar {
+        0.
+    } else if w < 990. {
+        172.
     } else {
-        ("Record + mic", 0xc12942)
+        210.
     };
-    let zoom = s.page.view.scale / View::fit(s.plan.size).scale;
-    let top = row()
-        .w_full()
-        .h(64.)
-        .px(20.)
-        .gap(10.)
-        .items_center()
-        .fill(Color::srgb(0x19232e))
-        .child(el().size(5., 19.).radius(2.).fill(Color::srgb(0xff5469)))
-        .child(text("REDLINE").font(type_::TITLE).color(Color::WHITE))
-        .child(text(s.name.clone()).font(type_::BODY).color(muted).grow(1.))
-        .child(
-            text(format!("{:.0}%", zoom * 100.))
-                .font(type_::LABEL)
-                .color(muted),
-        )
-        .child(button("fit", "Fit sheet", 0x304050, |s| {
-            s.change(Change::View(View::fit(s.plan.size)))
-        }))
-        .child(button("undo", "Undo", 0x304050, |s| s.change(Change::Undo)))
-        .child(button("record", label, bg, State::toggle));
-    let bottom = row()
-        .w_full()
-        .h(40.)
-        .px(20.)
-        .gap(14.)
-        .items_center()
-        .child(
-            text(s.status.clone())
-                .font(type_::LABEL)
-                .color(if active { Color::srgb(0xff7687) } else { muted })
-                .grow(1.),
-        )
-        .child(
-            text(format!("{} strokes", s.page.strokes.len()))
-                .font(type_::LABEL)
-                .color(muted),
-        )
-        .child(
-            text("Draw with left drag    /    Pan with right drag    /    Scroll to zoom")
-                .font(type_::LABEL)
-                .color(muted),
-        );
-    col()
-        .w_full()
-        .h_full()
-        .fill(Color::srgb(0x10171f))
-        .child(top)
-        .child(el().grow(1.).w_full().center().child(stage(s, k)))
-        .child(bottom)
+    let height = (h - HEADER - FOOT - BAR - 3.).max(64.);
+    let mut body = row().size(w, height).fill(c(STAGE));
+    if s.sidebar {
+        body = body.child(rail::view(s, rail, height));
+    }
+    body = body.child(stage::view(s, (w - rail).max(64.), height, cx.env().scale));
+    let mut root = col()
+        .key("window")
+        .size(w, h)
+        .fill(c(PANEL))
+        .on_drop_files(|s: &mut State, paths, tx| {
+            if s.dialog == Dialog::None
+                && let Some(path) = paths.first()
+            {
+                s.load(path.clone(), tx);
+            }
+        })
+        .child(header(s, w))
+        .child(rule())
+        .child(tools(s, w))
+        .child(rule())
+        .child(body)
+        .child(rule())
+        .child(footer(s, w));
+    if s.dialog != Dialog::None {
+        root = root.child(dialogs::view(s, w, h));
+    }
+    root
 }

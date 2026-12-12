@@ -1,186 +1,457 @@
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
+mod annotate;
+mod document;
+mod draft;
+mod edit;
 mod export;
-mod plan;
+mod ink;
+mod package;
+mod raster;
+mod recording;
 mod review;
 mod ui;
-use plan::Plan;
-use review::*;
-use rune::{AppSpec, Pixels, Tx};
-use rune_media::{Recorder, RecorderState};
+mod view;
+
+use document::{Plan, Point};
+use edit::Gesture;
+use ink::{Mark, Tool};
+use package::{Delivery, Take};
+use raster::Raster;
+use recording::Session;
+use review::{Board, Change, History};
+use rune::{AppSpec, CloseResponse, FileDialogOptions, TextEdit, Tx};
 use std::{
     fs,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{Arc, mpsc},
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::Duration,
 };
+use view::Projection;
 
-struct Session {
-    dir: PathBuf,
-    mic: Recorder,
-    review: Review,
+const EXAMPLE: &[u8] = include_bytes!("../assets/calloway.pdf");
+const DEFAULT_SIZE: (f32, f32) = (1360., 900.);
+const COLORS: [[u8; 3]; 5] = [
+    [224, 39, 66],
+    [240, 132, 18],
+    [252, 212, 54],
+    [16, 157, 107],
+    [26, 111, 239],
+];
+const WIDTHS: [f32; 3] = [1.8, 3., 5.];
+
+struct Workspace {
+    name: String,
+    sample: bool,
+    plan: Arc<Plan>,
+    raster: Raster,
+    board: Board,
+    history: Vec<History>,
+    next_id: u64,
+    draft_error: Option<String>,
+}
+
+impl Workspace {
+    fn load(
+        path: Option<&Path>,
+        drafts: Option<&Path>,
+        page: Option<usize>,
+    ) -> Result<Self, String> {
+        let (name, source) = if let Some(path) = path {
+            let data =
+                fs::read(path).map_err(|e| format!("Cannot open {}. {e}", path.display()))?;
+            (
+                path.file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into_owned(),
+                data,
+            )
+        } else {
+            ("Calloway Residence.pdf".into(), EXAMPLE.to_vec())
+        };
+        let plan = Arc::new(Plan::load(source)?);
+        let mut draft_error = None;
+        let saved = drafts.and_then(|root| {
+            draft::read(root, &plan).unwrap_or_else(|e| {
+                draft_error = Some(format!("Could not read the local draft. {e}"));
+                None
+            })
+        });
+        let mut board = saved.unwrap_or_else(|| {
+            let mut board = Board::new(&plan.sheets);
+            if path.is_none() {
+                board.active_page = 3;
+            }
+            board
+        });
+        if let Some(number) = page {
+            if !(1..=plan.sheets.len()).contains(&number) {
+                return Err(format!("Choose a page from 1 to {}.", plan.sheets.len()));
+            }
+            board.active_page = number;
+        }
+        let raster = Raster::new(plan.clone(), board.index())?;
+        let history = plan.sheets.iter().map(|_| History::default()).collect();
+        Ok(Self {
+            name,
+            sample: path.is_none(),
+            plan,
+            raster,
+            next_id: board.next_id(),
+            board,
+            history,
+            draft_error,
+        })
+    }
+}
+
+#[derive(PartialEq, Default, Clone)]
+enum Dialog {
+    #[default]
+    None,
+    Note(Mark),
+    Jump,
+    Help,
+    Delivery,
+    Settings,
+    Error(String),
+    Close,
+    Clear,
 }
 
 struct State {
-    name: String,
-    plan: Arc<Plan>,
-    pixels: Pixels,
-    page: Page,
-    pan_start: Point,
-    session: Option<Session>,
-    export: Option<mpsc::Receiver<String>>,
-    status: String,
+    doc: Workspace,
+    drafts: Option<PathBuf>,
     output: PathBuf,
+    sidebar: bool,
+    marks_tab: bool,
+    tool: Tool,
+    color: usize,
+    width: usize,
+    gesture: Gesture,
+    area: Point,
+    density: f32,
+    dialog: Dialog,
+    input: TextEdit,
+    loading: Option<mpsc::Receiver<Result<Workspace, String>>>,
+    session: Option<Session>,
+    scratch: Option<tempfile::TempDir>,
+    take: Option<Arc<Take>>,
+    include_take: bool,
+    export: Option<mpsc::Receiver<Result<Delivery, String>>>,
+    delivery: Option<Delivery>,
+    copied: bool,
+    pending_scroll: bool,
+    encoder_checked: bool,
 }
 
 impl State {
-    fn new(name: String, plan: Plan, output: PathBuf) -> Self {
-        let image = &plan.image;
+    fn new(doc: Workspace, output: PathBuf, drafts: Option<PathBuf>) -> Self {
+        let dialog = doc
+            .draft_error
+            .clone()
+            .map(Dialog::Error)
+            .unwrap_or_default();
         Self {
-            name,
-            pixels: Pixels::from_rgba(image.width(), image.height(), image.data().to_vec()),
-            page: Page::new(plan.size),
-            plan: Arc::new(plan),
-            pan_start: [0.; 2],
-            session: None,
-            export: None,
-            status: "Ready".into(),
+            doc,
+            drafts,
             output,
+            sidebar: true,
+            marks_tab: false,
+            tool: Tool::Pen,
+            color: 0,
+            width: 1,
+            gesture: Gesture::None,
+            area: [1100., 744.],
+            density: 1.,
+            dialog,
+            input: TextEdit::default(),
+            loading: None,
+            session: None,
+            scratch: None,
+            take: None,
+            include_take: true,
+            export: None,
+            delivery: None,
+            copied: false,
+            pending_scroll: true,
+            encoder_checked: false,
         }
     }
 
-    fn change(&mut self, change: Change) {
-        if let Some(s) = &mut self.session {
-            s.review.record((s.mic.elapsed() * 1000.) as u64, change);
-        }
-        self.page.apply(change);
+    fn index(&self) -> usize {
+        self.doc.board.index()
     }
-
-    fn start(&mut self) -> std::io::Result<()> {
-        let stamp = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_millis();
-        fs::create_dir_all(&self.output)?;
-        let mut dir = self.output.join(format!("review-{stamp}"));
-        let mut suffix = 0;
-        while let Err(error) = fs::create_dir(&dir) {
-            if error.kind() != std::io::ErrorKind::AlreadyExists {
-                return Err(error);
+    fn page(&self) -> usize {
+        self.doc.board.active_page
+    }
+    fn paper(&self) -> Point {
+        self.doc.plan.sheets[self.index()].size
+    }
+    fn projection(&self) -> Projection {
+        self.doc.board.page().view.project(self.paper(), self.area)
+    }
+    fn history(&mut self) -> &mut History {
+        let i = self.index();
+        &mut self.doc.history[i]
+    }
+    fn busy(&self) -> bool {
+        self.loading.is_some() || self.export.is_some()
+    }
+    fn locked(&self) -> bool {
+        self.busy() || self.session.is_some() || self.gesture != Gesture::None
+    }
+    fn dismiss(&mut self) {
+        self.dialog = Dialog::None;
+        self.input = TextEdit::default();
+        self.copied = false;
+    }
+    fn error(&mut self, e: impl Into<String>) {
+        let e = e.into();
+        eprintln!("{e}");
+        self.dialog = Dialog::Error(e);
+    }
+    fn save(&mut self) {
+        if let Some(root) = &self.drafts {
+            let error = draft::save(root, &self.doc.plan, &self.doc.board)
+                .err()
+                .map(|e| {
+                    format!("Cannot save this local draft. Export the review before closing. {e}")
+                });
+            if let Some(message) = &error
+                && self.doc.draft_error.is_none()
+            {
+                self.error(message);
             }
-            suffix += 1;
-            dir = self.output.join(format!("review-{stamp}-{suffix}"));
+            self.doc.draft_error = error;
         }
-        fs::write(dir.join("sheet.svg"), &self.plan.source)?;
-        let mic = Recorder::to_file(dir.join("voice.wav"));
-        let review = Review::new(self.plan.size, self.page.clone());
-        mic.start();
-        self.session = Some(Session { mic, dir, review });
-        Ok(())
     }
-
-    fn stop(&mut self, mut s: Session) -> Result<(), String> {
-        let elapsed = s.mic.elapsed();
-        let audio = s.mic.stop();
-        s.review.duration_ms =
-            (1000. * audio.as_ref().map(|a| a.duration).unwrap_or(elapsed)) as u64;
-        let json = serde_json::to_vec_pretty(&s.review).map_err(|e| e.to_string())?;
-        fs::write(s.dir.join("review.json"), json).map_err(|e| e.to_string())?;
-        audio?;
-        let (send, recv) = mpsc::channel();
-        self.export = Some(recv);
-        let plan = self.plan.clone();
-        self.status = "Rendering video…".into();
-        std::thread::spawn(move || {
-            let message = match export::video(&s.dir, &s.review, &plan) {
-                Ok(()) => format!("Saved  {}", s.dir.display()),
-                Err(e) => format!("{e} · Source saved in {}", s.dir.display()),
-            };
-            eprintln!("{message}");
-            let _ = send.send(message);
-        });
-        Ok(())
-    }
-
-    fn toggle(&mut self) {
-        if self.export.is_some() {
+    fn open(&mut self, tx: &mut Tx) {
+        if self.locked() {
             return;
         }
-        let result = if let Some(session) = self.session.take() {
-            self.stop(session)
-        } else {
-            self.start().map_err(|e| e.to_string())
+        let options = FileDialogOptions {
+            title: "Open a plan".into(),
+            ..Default::default()
+        }
+        .filter("Plans", &["pdf", "svg"]);
+        tx.open_file(options, |s: &mut State, result, tx| match result {
+            Ok(Some(path)) => s.load(path, tx),
+            Ok(None) => {}
+            Err(e) => s.error(format!(
+                "Cannot open the file picker. Drop a PDF or SVG onto the plan. {}",
+                e.0
+            )),
+        });
+    }
+
+    fn load(&mut self, path: PathBuf, tx: &mut Tx) {
+        if self.locked() {
+            return;
+        }
+        self.save();
+        if self.doc.draft_error.is_some() && self.doc.board.count() > 0 && self.delivery.is_none() {
+            self.error(
+                "Export this review before switching plans. The local draft could not be saved.",
+            );
+            return;
+        }
+        self.dismiss();
+        let (send, recv) = mpsc::channel();
+        let drafts = self.drafts.clone();
+        self.loading = Some(recv);
+        std::thread::spawn(move || {
+            let _ = send.send(Workspace::load(Some(&path), drafts.as_deref(), None));
+        });
+        tx.wake_after(Duration::from_millis(20));
+    }
+
+    fn change_folder(&mut self, tx: &mut Tx) {
+        let options = FileDialogOptions {
+            title: "Save review packages in".into(),
+            directory: Some(self.output.clone()),
+            ..Default::default()
         };
-        if let Err(e) = result {
-            self.status = format!("Recording error · {e}");
-            eprintln!("{}", self.status);
+        tx.open_folder(options, |s: &mut State, result, _| match result {
+            Ok(Some(path)) => {
+                s.output = path;
+                if let Some(root) = &s.drafts
+                    && let Some(base) = root.parent()
+                    && let Err(e) = fs::create_dir_all(base).and_then(|_| {
+                        fs::write(base.join("output.json"), serde_json::to_vec(&s.output)?)
+                    })
+                {
+                    s.error(format!("The new folder applies to this session only. {e}"));
+                }
+            }
+            Ok(None) => {}
+            Err(e) => s.error(format!("Cannot open the folder picker. {}", e.0)),
+        });
+    }
+
+    fn visit(&mut self, page: usize) {
+        if self.gesture != Gesture::None || !(1..=self.doc.plan.sheets.len()).contains(&page) {
+            return;
+        }
+        if self.page() != page {
+            self.apply(page, Change::Visit);
+        }
+        self.pending_scroll = true;
+    }
+
+    fn scroll_current(&mut self, tx: &mut Tx) {
+        if self.sidebar && !self.marks_tab {
+            tx.scroll_center_unless_visible_in("pages", format!("page-{}", self.page()));
+            self.pending_scroll = false;
         }
     }
 }
 
 fn poll(s: &mut State, _: f64, tx: &mut Tx) -> bool {
-    let before = s.status.clone();
-    if let Some(session) = &s.session {
-        let mic = &session.mic;
-        s.status = match mic.state() {
-            RecorderState::Recording => {
-                let t = mic.elapsed() as u64;
-                format!(
-                    "Recording  {:02}:{:02}  ·  Mic {:3.0}%",
-                    t / 60,
-                    t % 60,
-                    mic.level().meter() * 100.
-                )
-            }
-            RecorderState::Failed(e) | RecorderState::Interrupted(e) => {
-                format!("Mic error · {e} · Press Stop")
-            }
-            _ => "Opening microphone…".into(),
-        };
-    }
-    if let Some(job) = &s.export {
-        match job.try_recv() {
+    let mut changed = s.poll_recording();
+    if let Some(loader) = &s.loading {
+        match loader.try_recv() {
             Err(mpsc::TryRecvError::Empty) => {}
             result => {
-                s.status = result.unwrap_or_else(|_| "Export worker stopped".into());
-                s.export = None;
+                s.loading = None;
+                match result
+                    .unwrap_or_else(|_| Err("Cannot open this plan. The loader stopped.".into()))
+                {
+                    Ok(doc) => {
+                        s.doc = doc;
+                        s.take = None;
+                        s.scratch = None;
+                        s.delivery = None;
+                        s.dialog = s
+                            .doc
+                            .draft_error
+                            .clone()
+                            .map(Dialog::Error)
+                            .unwrap_or_default();
+                        s.gesture = Gesture::None;
+                        s.marks_tab = false;
+                        s.pending_scroll = true;
+                        tx.scroll_to_instant("pages", 0., 0.);
+                    }
+                    Err(e) => s.error(e),
+                }
+                changed = true;
             }
         }
     }
-    if s.session.is_some() || s.export.is_some() {
-        tx.wake_after(Duration::from_millis(100));
+    if s.pending_scroll {
+        s.scroll_current(tx);
     }
-    s.status != before
+    let i = s.index();
+    let p = s.projection();
+    match s
+        .doc
+        .raster
+        .tick(&s.doc.plan, i, p, s.density, s.sidebar && !s.marks_tab)
+    {
+        Ok(redraw) => changed |= redraw,
+        Err(e) => {
+            s.error(e);
+            changed = true;
+        }
+    }
+    if s.doc.raster.rendering() || s.loading.is_some() {
+        tx.wake_after(Duration::from_millis(16));
+    } else if s.session.is_some() || s.export.is_some() {
+        tx.wake_after(Duration::from_millis(65));
+    }
+    changed
 }
 
 fn main() -> Result<(), String> {
-    let mut args = std::env::args().skip(1).peekable();
-    let (name, source) = if args.peek().is_some_and(|p| !p.starts_with('-')) {
-        let path = PathBuf::from(args.next().unwrap());
-        (
-            path.file_name()
-                .unwrap_or_default()
-                .to_string_lossy()
-                .into_owned(),
-            fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?,
-        )
+    rune::set_app_id("com.surfside.Redline");
+    #[cfg(windows)]
+    rune::set_app_icon_resource(1);
+    #[cfg(not(windows))]
+    rune::set_app_icon(include_bytes!("../assets/redline.png").to_vec())?;
+    let mut args = std::env::args_os().skip(1).peekable();
+    let path = if args
+        .peek()
+        .is_some_and(|v| !v.to_string_lossy().starts_with('-'))
+    {
+        args.next().map(PathBuf::from)
     } else {
-        (
-            "E-101   /   Studio renovation".to_owned(),
-            include_bytes!("../assets/studio.svg").to_vec(),
-        )
+        None
     };
-    let state = State::new(name, Plan::load(source)?, "reviews".into());
+    let mut page = None;
+    let mut native_args = Vec::new();
+    let mut headless = false;
+    let mut output = None;
+    while let Some(arg) = args.next() {
+        match arg.to_string_lossy().as_ref() {
+            "--page" => {
+                page = Some(
+                    args.next()
+                        .and_then(|n| n.to_string_lossy().parse().ok())
+                        .ok_or("Use --page followed by a page number.")?,
+                )
+            }
+            "--output" => {
+                output = Some(PathBuf::from(
+                    args.next().ok_or("Provide a directory after --output.")?,
+                ))
+            }
+            "--help" | "-h" => {
+                println!(
+                    "redline [plan.pdf | drawing.svg] [--page N] [--output DIRECTORY] [--snap IMAGE.png]"
+                );
+                return Ok(());
+            }
+            _ => {
+                headless |= arg == "--snap" || arg == "--script";
+                native_args.push(arg.to_string_lossy().into_owned());
+            }
+        }
+    }
+    let data = dirs::data_local_dir()
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join("Redline");
+    let drafts = (!headless).then(|| data.join("drafts"));
+    let folder = output
+        .or_else(|| {
+            fs::read(data.join("output.json"))
+                .ok()
+                .and_then(|s| serde_json::from_slice(&s).ok())
+        })
+        .unwrap_or_else(|| {
+            dirs::document_dir()
+                .or_else(dirs::home_dir)
+                .unwrap_or_else(|| PathBuf::from("."))
+                .join("Redline")
+        });
+    let mut issue = None;
+    let doc = Workspace::load(path.as_deref(), drafts.as_deref(), page).or_else(|e| {
+        if headless || path.is_none() {
+            return Err(e);
+        }
+        issue = Some(e);
+        Workspace::load(None, drafts.as_deref(), None)
+    })?;
+    let mut state = State::new(doc, folder, drafts);
+    if let Some(e) = issue {
+        state.error(e);
+    }
     let spec = AppSpec {
-        min_size: Some((760., 480.)),
+        min_size: Some((800., 520.)),
         poll: Some(poll),
-        ..AppSpec::without_init("Redline", (1152., 756.), ui::view)
+        on_key: Some(edit::on_key),
+        ..AppSpec::without_init("Redline", DEFAULT_SIZE, ui::view)
     };
     spec.with_state(state)
-        .args(args)
+        .args(native_args)
         .on_close_request(|s, _| {
             if s.session.is_some() || s.export.is_some() {
-                rune::CloseResponse::Defer
+                s.dialog = Dialog::Close;
+                CloseResponse::Defer
             } else {
-                rune::CloseResponse::Close
+                s.save();
+                CloseResponse::Close
             }
         })
         .run();

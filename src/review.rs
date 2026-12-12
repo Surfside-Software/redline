@@ -1,153 +1,250 @@
+//! Record changes in displayed sheet units, using the microphone clock for the timeline.
+use crate::{
+    document::{Plan, Point, Sheet},
+    ink::Mark,
+    view::View,
+};
 use serde::{Deserialize, Serialize};
 
-pub const W: u32 = 1280;
-pub const H: u32 = 720;
-pub type Point = [f32; 2];
-
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-pub struct View {
-    pub offset: Point,
-    pub scale: f32,
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct Layer {
+    pub page: usize,
+    pub view: View,
+    pub marks: Vec<Mark>,
 }
 
-impl View {
-    pub fn fit([w, h]: Point) -> Self {
-        let scale = (W as f32 / w).min(H as f32 / h);
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct Board {
+    pub active_page: usize,
+    pub layers: Vec<Layer>,
+    #[serde(skip)]
+    pub cursor: Option<Point>,
+}
+
+impl Board {
+    pub fn new(sheets: &[Sheet]) -> Self {
         Self {
-            offset: [(W as f32 - w * scale) / 2., (H as f32 - h * scale) / 2.],
-            scale,
+            active_page: 1,
+            layers: sheets
+                .iter()
+                .map(|s| Layer {
+                    page: s.number,
+                    view: View::fit(s.size),
+                    marks: vec![],
+                })
+                .collect(),
+            cursor: None,
         }
     }
-    pub fn screen(self, [x, y]: Point) -> Point {
-        [
-            x * self.scale + self.offset[0],
-            y * self.scale + self.offset[1],
-        ]
+    pub fn index(&self) -> usize {
+        self.active_page - 1
     }
-    pub fn sheet(self, [x, y]: Point) -> Point {
-        [
-            (x - self.offset[0]) / self.scale,
-            (y - self.offset[1]) / self.scale,
-        ]
+    pub fn page(&self) -> &Layer {
+        &self.layers[self.index()]
     }
-    pub fn zoom(self, at: Point, scale: f32) -> Self {
-        let [x, y] = self.sheet(at);
-        Self {
-            scale,
-            offset: [at[0] - x * scale, at[1] - y * scale],
+    pub fn count(&self) -> usize {
+        self.layers.iter().map(|p| p.marks.len()).sum()
+    }
+    pub fn next_id(&self) -> u64 {
+        self.layers
+            .iter()
+            .flat_map(|p| &p.marks)
+            .map(|m| m.id)
+            .max()
+            .unwrap_or(0)
+            + 1
+    }
+
+    pub fn apply(&mut self, page: usize, change: &Change) {
+        if self.active_page != page {
+            self.cursor = None;
+        }
+        self.active_page = page;
+        let layer = &mut self.layers[page - 1];
+        match change {
+            Change::Visit => self.cursor = None,
+            Change::View(v) => {
+                self.cursor = None;
+                layer.view = *v;
+            }
+            Change::Pointer(p) => self.cursor = Some(*p),
+            Change::HidePointer => self.cursor = None,
+            Change::Put { mark, index } => {
+                self.cursor = None;
+                layer.marks.insert(*index, mark.clone());
+            }
+            Change::Draw { at } => {
+                if let Some(mark) = layer.marks.last_mut() {
+                    mark.extend(*at);
+                }
+                self.cursor = Some(*at);
+            }
+            Change::EditNote { id, text } => {
+                if let Some(mark) = layer.marks.iter_mut().find(|m| m.id == *id) {
+                    mark.note = text.clone();
+                }
+            }
+            Change::Remove { id } => {
+                if let Some(i) = layer.marks.iter().position(|m| m.id == *id) {
+                    layer.marks.remove(i);
+                }
+                self.cursor = None;
+            }
         }
     }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "snake_case", tag = "type", content = "data")]
+pub enum Change {
+    Visit,
+    View(View),
+    Pointer(Point),
+    HidePointer,
+    Put { index: usize, mark: Mark },
+    Draw { at: Point },
+    Remove { id: u64 },
+    EditNote { id: u64, text: String },
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct Page {
-    pub view: View,
-    pub strokes: Vec<Vec<Point>>,
-    pub pointer: Option<Point>,
-}
-
-#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Change {
-    Begin(Point),
-    Ink(Point),
-    Point(Point),
-    View(View),
-    Undo,
-}
-
-impl Page {
-    pub fn new(size: Point) -> Self {
-        Self {
-            view: View::fit(size),
-            strokes: vec![],
-            pointer: None,
-        }
-    }
-    pub fn apply(&mut self, change: Change) {
-        match change {
-            Change::Begin(p) => {
-                self.strokes.push(vec![p]);
-                self.pointer = Some(p);
-            }
-            Change::Ink(p) => {
-                if let Some(current) = self.strokes.last_mut() {
-                    current.push(p);
-                }
-                self.pointer = Some(p);
-            }
-            Change::Point(p) => self.pointer = Some(p),
-            Change::View(view) => {
-                self.view = view;
-                self.pointer = None;
-            }
-            Change::Undo => {
-                self.strokes.pop();
-            }
-        }
-    }
-}
-
-#[derive(Debug, Serialize, Deserialize)]
 pub struct Event {
     pub ms: u64,
+    /// One-based source page, including when jumping back to a previously viewed sheet.
+    pub page: usize,
+    #[serde(flatten)]
     pub change: Change,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
-pub struct Review {
-    pub schema: u32,
-    pub sheet_size: Point,
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Timeline {
     pub viewport: [u32; 2],
-    pub initial: Page,
+    pub initial: Board,
     pub events: Vec<Event>,
     pub duration_ms: u64,
 }
 
-impl Review {
-    pub fn new(sheet_size: Point, initial: Page) -> Self {
+impl Timeline {
+    pub fn new(viewport: [u32; 2], mut initial: Board) -> Self {
+        initial.cursor = None;
         Self {
-            schema: 1,
-            sheet_size,
-            viewport: [W, H],
+            viewport,
             initial,
             events: vec![],
             duration_ms: 0,
         }
     }
-    pub fn record(&mut self, ms: u64, change: Change) {
-        self.events.push(Event { ms, change });
+    pub fn record(&mut self, ms: u64, page: usize, change: Change) {
+        let ms = ms.max(self.events.last().map_or(0, |e| e.ms));
+        self.events.push(Event { ms, page, change });
+    }
+    pub fn finish(&mut self, ms: u64) {
+        self.duration_ms = ms;
+        for e in &mut self.events {
+            e.ms = e.ms.min(ms);
+        }
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
+#[derive(Serialize)]
+pub struct RecordingInfo {
+    pub duration_ms: u64,
+    pub viewport: [u32; 2],
+    pub video: &'static str,
+    pub timeline: &'static str,
+}
 
-    #[test]
-    fn zoom_keeps_the_target_fixed_on_portrait_paper() {
-        let v = View::fit([600., 900.]);
-        let target = [232., 580.];
-        let cursor = v.screen(target);
-        let zoomed = v.zoom(cursor, 2.5);
-        for (a, b) in zoomed.sheet(cursor).into_iter().zip(target) {
-            assert!((a - b).abs() < 0.001);
+#[derive(Serialize)]
+pub struct Review<'a> {
+    pub schema: u32,
+    pub source_file: &'a str,
+    pub source_name: &'a str,
+    pub source_sha256: &'a str,
+    pub units: &'a str,
+    pub sheets: &'a [Sheet],
+    pub final_state: &'a Board,
+    pub recording: Option<RecordingInfo>,
+}
+
+impl<'a> Review<'a> {
+    pub fn new(
+        plan: &'a Plan,
+        name: &'a str,
+        board: &'a Board,
+        recording: Option<&Timeline>,
+    ) -> Self {
+        Self {
+            schema: 2,
+            source_file: plan.source_name(),
+            source_name: name,
+            source_sha256: &plan.hash,
+            units: if plan.is_pdf() {
+                "displayed PDF points"
+            } else {
+                "SVG CSS pixels"
+            },
+            sheets: &plan.sheets,
+            final_state: board,
+            recording: recording.map(|t| RecordingInfo {
+                duration_ms: t.duration_ms,
+                viewport: t.viewport,
+                video: "review.mp4",
+                timeline: "timeline.json",
+            }),
         }
     }
+}
 
-    #[test]
-    fn replay_preserves_the_original_marks_and_corrections() {
-        let mut initial = Page::new([600., 900.]);
-        initial.apply(Change::Begin([10., 20.]));
-        let mut review = Review::new([600., 900.], initial);
-        review.record(30, Change::Begin([50., 55.]));
-        review.record(40, Change::Ink([60., 65.]));
-        review.record(60, Change::Undo);
-        let saved: Review = serde_json::from_str(&serde_json::to_string(&review).unwrap()).unwrap();
-        let mut page = saved.initial;
-        for event in saved.events {
-            page.apply(event.change);
-        }
-        assert_eq!(page.strokes, vec![vec![[10., 20.]]]);
+// A mutation and its exact inverse. The timeline records the actual changes, so replay
+// can undo marks already present at the start without the user's previous edit history.
+#[derive(Default)]
+pub struct History {
+    undo: Vec<(Change, Change)>,
+    redo: Vec<(Change, Change)>,
+}
+
+impl History {
+    pub fn can_undo(&self) -> bool {
+        !self.undo.is_empty()
+    }
+    pub fn can_redo(&self) -> bool {
+        !self.redo.is_empty()
+    }
+    pub fn added(&mut self, index: usize, mark: Mark) {
+        self.redo.clear();
+        self.undo
+            .push((Change::Remove { id: mark.id }, Change::Put { mark, index }));
+    }
+    pub fn removed(&mut self, index: usize, mark: Mark) {
+        self.redo.clear();
+        self.undo.push((
+            Change::Put {
+                index,
+                mark: mark.clone(),
+            },
+            Change::Remove { id: mark.id },
+        ));
+    }
+    pub fn note(&mut self, id: u64, before: String, after: String) {
+        self.redo.clear();
+        self.undo.push((
+            Change::EditNote { id, text: before },
+            Change::EditNote { id, text: after },
+        ));
+    }
+    pub fn step(&mut self, forward: bool) -> Option<Change> {
+        let (from, to) = if forward {
+            (&mut self.redo, &mut self.undo)
+        } else {
+            (&mut self.undo, &mut self.redo)
+        };
+        let pair = from.pop()?;
+        let change = if forward {
+            pair.1.clone()
+        } else {
+            pair.0.clone()
+        };
+        to.push(pair);
+        Some(change)
     }
 }

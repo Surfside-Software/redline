@@ -1,33 +1,38 @@
-# First recording experiment
+# Review format and validation
 
-The first question was whether a spoken instruction, a small target on a drawing and an exact record of the pen motion can travel together from a native desktop window to an agent.
+## Why a viewport recording
 
-## What worked
+Redline follows a reviewer through the source drawing. It stores the original bytes, initial scene and timestamped changes on the microphone clock. On Finish it replays the changes into FFmpeg using the same drawing paths as the UI. A recording preserves the aspect ratio at the start of the take, even during window resizes. The long and short edges are bounded by a 1920 × 1440 frame. The PDF renderer requests the visible region at the output resolution. Stationary frames reuse the rasterized page.
 
-On an Arch Linux laptop, a native Rune window opened in an isolated Sway Wayland session. A virtual pointer clicked Record, drew a loop around a receptacle on the sample sheet, zoomed in and clicked Stop. An isolated PipeWire server with a virtual microphone supplied synthesized speech through the Linux audio backend. The resulting recording contained 4.350 seconds of audio and 4.375 seconds of video. This checks the real window and recording path without using a physical microphone or recording another application.
+There is no desktop or external-window capture. The microphone is the system default. Redline does not transcribe speech or send a ZIP to any service.
 
-The Video Understanding tool in an Astra session returned both the moving red mark around the left receptacle on the upper wall of room 102 and the spoken request to move it six inches to the right. The author knew the script, so this establishes media delivery only. A useful accuracy test would give a fresh session an unseen review and compare its change list against a human key, including a retracted instruction and two nearby targets.
+## Reading a package
 
-A TSDraft outdoor kitchen SVG rendered with dimensions, notes and leaders. In an earlier render the SVG parser silently dropped text when generic font names resolved to missing families. The viewer now sets font fallbacks from installed families. A test checks for visible text inside the sample title block. Always check critical dimensions against the source because substitutions can still affect spacing.
+Schema 2 in `review.json` separates final marks from the video timeline. Treat the final layers as the reviewer's retained marks. The recording may include retractions and an export may contain later edits. Coordinates refer to the top-left corner of the displayed page, positive right and down. Pages start at 1. Labels may repeat, so identify a page by number and source digest.
 
-## Test with a generated electrical sheet
+- **PDF** — points on the displayed cropped, rotated page. For `to_pdf = [a,b,c,d,e,f]`, PDF user coordinates are `[a*x+c*y+e, b*x+d*y+f]`. This uses PDFium's inverse display mapping. It does not infer the drawing's model scale.
+- **SVG** — CSS pixels at the intrinsic rendered size. Preserve the SVG viewBox, aspect ratio and nested transform chain when mapping back to drawing coordinates. TSDraft entity and viewport metadata can help disambiguate targets.
+- **Geometry** — a pen or highlighter uses a polyline. An arrow runs from tail to tip. A box, oval or cloud uses opposite corners. A numbered note uses a single anchor with its text in the mark and PDF comment. Stroke widths use the same units as the points.
+- **Replay** — use `timeline.json` in array order, including equal timestamps. Each event carries its own page. A view contains a center and zoom. For viewport size `[w,h]` and displayed sheet size `[W,H]`, the scale is `min(w/W,h/H) * zoom`. Project a sheet point as `[w/2,h/2] + (point-center)*scale`. The temporary pointer is absent from final marks.
 
-A second live run used E-101 from the fictional TSDraft plan set, generated with `toSVG` and the example xrefs. The saved sheet matched the input byte for byte. The recording zoomed to 216% and circled the left of two adjacent fans. The synthesized voice asked to move that fan one foot to the right and leave the other alone. The resulting MP4 played back through the video tool with audible instructions and the correct fan circled.
+The original file is the authoritative copy. A derived annotated PDF can invalidate existing signatures. An unlocked PDF is needed to review password-protected plans. External SVG images are ignored. SVG font substitutions may change label spacing.
 
-A separate calculation checked the pen coordinates against the SVG. In viewport `vp-E-101-L1`, the transform maps a block center `(x, y)` to sheet point `(8.1 + x/64, 24 - (17.25 + y/64))`. Of four first-floor fan centers, only entity 10275 at `(10.6, 2.265625)` was inside the recorded stroke. Its neighbor 10276 at `(12.1625, 2.265625)` was outside. These indices belong to this particular build. This check was specific to the sample, and the app does not yet perform it automatically.
+## Evidence
 
-## Why keep the events
+A native Linux test ran Redline in an isolated Sway session. A virtual pointer zoomed, drew a revision cloud around the A-101 kitchen island, jumped to A-102 and pointed an arrow at the Bath 2 tub. A private PipeWire virtual microphone supplied synthesized speech. Both audio and video in the exported ZIP ran 17.333 seconds. The original PDF matched the input byte-for-byte. The marked PDF passed `qpdf --check`. Video Understanding returned both visible targets and the spoken instructions, including the request to leave the owner's bathroom unchanged. The reviewer knew the fixture in advance. This verifies delivery. A blind trial would help measure agent accuracy.
 
-The app holds the reviewed SVG in memory and takes an initial snapshot of the view and strokes. It uses elapsed microphone time for event timestamps. On Stop it writes the event log, then replays it into FFmpeg. Recording the plan this way avoids showing the review controls in the export and keeps encoding work out of the pen input loop.
+Earlier SVG trials used the studio sample and the generated electrical sheet. The recording circled the left of two neighboring fans on E-101. Only the requested fan center fell within the stored stroke after applying the TSDraft SVG viewport transform.
 
-Schema 1 stores points in the SVG's intrinsic rendered width and height, in CSS pixels measured from the top left. The view maps these to the 1280 × 720 viewport as `screen = sheet * scale + offset`. Store the events in array order even when timestamps match. A view change replaces the transform. The two renderers use the same cached sheet raster, sized at twice the fitted viewport. Large zoom factors soften the sheet. The agent can reopen the original SVG for more detail.
+Tests exercise simultaneous PDF loading, drawing, zoom, note editing, per-sheet history, restoration, invalid input, cropped and rotated sheets, existing PDF comments, microphone denial, recording across sheets, replay equivalence, codecs and timing. PDFium uses shared native caches. Redline serializes access to the library, including document destruction.
 
-These points need one more conversion to identify CAD entities. Account for the SVG viewBox, aspect ratio, nested transforms and individual CAD viewports. For TSDraft, carry the sheet name, drawing revision and source call table with the SVG. Look up `data-entity`, `data-id`, `data-layer` and `data-viewport` where present. Keep the range of possible targets when a mark crosses several objects. A stroke index alone cannot reliably identify an object across revisions.
+Physical microphones, mixed-DPI monitor changes on Windows and a blind review of an unfamiliar production drawing still need field testing.
 
-## Next platform checks
+## Storage and recovery
 
-- **Windows.** Verify a real microphone with the default input and a mixed-DPI two-monitor setup. For other applications, check [Windows Graphics Capture](https://learn.microsoft.com/en-us/windows/apps/develop/media-authoring-processing/screen-capture) availability, bind the picker to the native window and test resizing a selected source while recording.
-- **Linux.** The Hyprland desktop reported ScreenCast source flags 7 and cursor flags 3. It advertises monitor and window selection and hidden or embedded cursors. Test the [ScreenCast portal](https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.ScreenCast.html) with a user-selected source and PipeWire. Map compositor coordinates to actual frame dimensions, especially with fractional scaling. Verify the cursor appears once.
-- **Overlay.** Start with Rune's [overlay lab](https://github.com/anomalyco/rune/tree/cae852d8eabd084f5cc92059277c3b0fa2ec137d/examples/overlay-lab). Verify click-through and interactive modes independently. A selected application window can omit an external overlay. A monitor capture can already contain it. Test both for missing or duplicated ink before relying on desktop mode.
+Local drafts live in the platform local data directory under `Redline/drafts/<sha256>.json`. The hash identifies the bytes the user actually reviewed. Drafts contain page views and marks. They do not restore undo history or recordings. The selected output directory is stored separately. Snapshots and scripted runs ignore drafts.
 
-Rune is pre-release. Keep its Git revision and the matching Cargo patches together. The [sketch example](https://github.com/anomalyco/rune/tree/cae852d8eabd084f5cc92059277c3b0fa2ec137d/examples/sketch) and [microphone backend](https://github.com/anomalyco/rune/tree/cae852d8eabd084f5cc92059277c3b0fa2ec137d/crates/rune-media/src/recorder) are useful starting points for input and recording changes.
+A take uses a temporary folder in the selected output directory. On Finish, the source, timeline and microphone track are kept there until the ZIP is safely written. The take stays available for playback and re-export during the session. Closing the app or replacing a completed take cleans up its temporary directory. An encoder failure retains recoverable files, and Export retries. A crash during a live take can lose its unfinished audio or timeline.
+
+## Provenance
+
+The 15-sheet Calloway Residence demo comes from the fictional plan set in TSDraft revision `0c42d397`, rendered through its SVG and PDF plot pipeline. The sample adds PDF page labels and outline titles from the set's sheet list. It is demonstration material. TSDraft, the embedded Liberation font, Rune and the PDFium distribution notices are in [assets/notices](assets/notices). The Rune dependency and Cargo patches are pinned together. The bundled PDFium wrapper checks the upstream archive and library SHA-256 digests at build time and the library digest before loading.

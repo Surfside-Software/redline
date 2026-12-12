@@ -1,0 +1,340 @@
+use super::*;
+use rune::text_input;
+use std::path::Path;
+
+const WIDTH: f32 = 494.;
+const INNER: f32 = WIDTH - 44.;
+
+fn panel(title: &str, i: &'static Icon, tint: u32) -> El {
+    col()
+        .key("panel")
+        .role("dialog")
+        .label(title)
+        .modal(false, State::dismiss)
+        .w(WIDTH)
+        .padding(22.)
+        .gap(15.)
+        .fill(c(SURFACE))
+        .border(1., c(0x4a505b))
+        .radius(13.)
+        .shadow(14., 38., Color::BLACK.alpha(0.42))
+        .child(
+            row()
+                .w_full()
+                .items_center()
+                .gap(10.)
+                .child(symbol(i, 21., tint))
+                .child(label(title, 18., 650., WHITE))
+                .child(gap())
+                .child(square(
+                    "close-panel",
+                    "Close  ·  Esc",
+                    &CLOSE,
+                    true,
+                    |s, _| s.dismiss(),
+                )),
+        )
+}
+fn description(value: impl Into<String>) -> El {
+    label(value, 13.5, 450., INK)
+        .w(INNER)
+        .wrap()
+        .wrap_anywhere()
+        .max_lines(7)
+}
+
+fn cancel() -> El {
+    action("cancel", "Cancel", true, |s, _| s.dismiss())
+        .h(34.)
+        .px(12.)
+        .child(label("Cancel", 13., 550., INK))
+}
+
+fn field() -> El {
+    el().fill(c(PANEL))
+        .radius(7.)
+        .border(1., c(0x535966))
+        .padding(11.)
+        .w_full()
+}
+
+fn editor(s: &State) -> El {
+    text_input(&s.input, TextStyle::new(14., 450.))
+        .w_full()
+        .color(c(WHITE))
+        .on_edit(|s: &mut State| &mut s.input)
+}
+
+fn open(s: &mut State, path: &Path) {
+    if let Err(e) = open::that_detached(path) {
+        s.error(format!("Cannot open {}. {e}", path.display()));
+    }
+}
+
+fn delivery(s: &State) -> El {
+    let d = s.delivery.as_ref().expect("delivered review");
+    let path = d.path.display().to_string();
+    let name = d.path.file_name().unwrap_or_default().to_string_lossy();
+    let count = match d.count {
+        1 => "1 mark".to_string(),
+        n => format!("{n} marks"),
+    };
+    let video = if d.video { " · Narrated video" } else { "" };
+    let mut contents=panel("Review ready",&CHECK,GREEN)
+        .child(col().w_full().gap(7.).fill(c(PANEL)).radius(7.).padding(14.)
+            .child(label(name.as_ref(),14.,600.,WHITE).w(INNER-28.).max_lines(2).wrap().wrap_anywhere())
+            .child(label(format!("{count}{video}  ·  Source included"),12.,490.,MUTED)))
+        .child(description("Share this ZIP with the agent. START-HERE.md connects each correction to its sheet and the final marks."));
+    if d.warning.is_some() {
+        contents=contents.child(description("The annotated PDF could not be written. The ZIP includes marked sheet images and the untouched original."));
+    }
+    if d.video && s.take.is_some() {
+        contents = contents.child(
+            action("play", "Play recording", true, |s, _| {
+                if let Some(take) = &s.take {
+                    open(s, &take.dir.join("review.mp4"));
+                }
+            })
+            .h(29.)
+            .px(8.)
+            .gap(7.)
+            .child(symbol(&PLAY, 15., INK))
+            .child(label("Play recording", 13., 550., INK)),
+        );
+    }
+    let location = path.clone();
+    contents.child(row().w_full().items_center().gap(9.)
+        .child(button("folder","Show folder",&FOLDER,false,true,move|s,_|{
+            if let Some(parent)=Path::new(&location).parent(){open(s,parent);}
+        }))
+        .child(gap())
+        .child(button("prompt",if s.copied{"Prompt copied"}else{"Copy agent prompt"},if s.copied{&CHECK}else{&COPY},true,true,move|s,tx|{
+            let watch=if s.delivery.as_ref().is_some_and(|d|d.video){" Watch review.mp4 with audio and use the recording index to locate each request."}else{""};
+            tx.copy(format!("Unpack the Redline review at \"{path}\" and read START-HERE.md.{watch} Match the source to the project revision and use review.json for the final sheet coordinates and notes. Summarize the requested changes by sheet and flag ambiguous or conflicting instructions before editing."));
+            s.copied=true;
+        })))
+}
+
+fn shortcuts() -> El {
+    let mut items = col().gap(9.);
+    for (keys, what) in [
+        ("Ctrl O    /    Ctrl G", "Open a plan    /    Go to sheet"),
+        (
+            "Page Up    /    Page Down",
+            "Previous sheet    /    Next sheet",
+        ),
+        ("B    /    F", "Toggle sidebar    /    Fit sheet"),
+        ("Scroll    /    Right-drag", "Zoom at pointer    /    Pan"),
+        ("H    /    L", "Pan    /    Laser pointer"),
+        (
+            "P    /    M    /    A",
+            "Pen    /    Highlighter    /    Arrow",
+        ),
+        (
+            "R    /    O    /    C",
+            "Rectangle    /    Ellipse    /    Cloud",
+        ),
+        ("N    /    E", "Note    /    Eraser"),
+        (
+            "Ctrl Z    /    Ctrl Shift Z",
+            "Undo    /    Redo on this sheet",
+        ),
+        ("Ctrl R    /    Space", "Record or finish    /    Pause"),
+        ("Ctrl S", "Export review package"),
+    ] {
+        items = items.child(
+            row()
+                .items_center()
+                .w_full()
+                .child(label(what, 13., 500., INK))
+                .child(gap())
+                .child(label(keys, 12.5, 570., MUTED)),
+        );
+    }
+    panel("Keyboard shortcuts", &HELP, WHITE)
+        .child(items)
+        .child(rule())
+        .child(description(
+            "You can also drop a PDF or SVG into the window.",
+        ))
+}
+
+fn settings(s: &State) -> El {
+    let mut body=panel("Review settings",&SETTINGS,WHITE)
+        .child(label("Review folder",13.,620.,WHITE))
+        .child(field().child(label(s.output.display().to_string(),13.,470.,INK).w(INNER-22.).wrap().wrap_anywhere().max_lines(3)))
+        .child(row().w_full().gap(10.)
+            .child(button("change-folder","Choose folder",&FOLDER,false,true,State::change_folder))
+            .child(button("open-folder","Open folder",&RIGHT,false,true,|s,_|{
+                let dir=s.output.clone();
+                match std::fs::create_dir_all(&dir){Ok(())=>open(s,&dir),Err(e)=>s.error(e.to_string())}
+            })))
+        .child(rule())
+        .child(description("Recording captures the plan viewport and default microphone. Finishing creates a ZIP here. Other windows and the desktop stay out of the video."));
+    if s.take.is_some() {
+        body = body.child(
+            action(
+                "include-audio",
+                "Include the last recording in new exports",
+                true,
+                |s, _| s.include_take = !s.include_take,
+            )
+            .h(29.)
+            .gap(8.)
+            .child(
+                el().size(18., 18.)
+                    .radius(4.)
+                    .border(1., c(MUTED))
+                    .fill(c(if s.include_take { RED } else { PANEL }))
+                    .center()
+                    .child(symbol(
+                        &CHECK,
+                        15.,
+                        if s.include_take { WHITE } else { PANEL },
+                    )),
+            )
+            .child(label(
+                "Include the last recording in new exports",
+                13.,
+                550.,
+                INK,
+            )),
+        );
+    }
+    body.child(description("Draft marks are saved locally for each exact plan revision. Every review package includes a copy of the full source plan."))
+        .child(row().w_full().child(gap()).child(button("done","Done",&CHECK,true,true,|s,_|s.dismiss())))
+}
+
+pub fn view(s: &State, w: f32, h: f32) -> El {
+    let content = match &s.dialog {
+        Dialog::None => return el(),
+        Dialog::Note(mark) => {
+            let new = mark.id == s.doc.next_id;
+            let title = format!("{} note #{}", if new { "Add" } else { "Edit" }, mark.id);
+            panel(&title, &NOTE, ACCENT)
+                .child(
+                    field().child(
+                        editor(s)
+                            .key("note-input")
+                            .label("Review note")
+                            .h(91.)
+                            .wrap()
+                            .placeholder("What should change here?", c(MUTED))
+                            .on_submit(|s: &mut State, _| s.submit_note()),
+                    ),
+                )
+                .child(
+                    row()
+                        .w_full()
+                        .items_center()
+                        .gap(7.)
+                        .child(label("Shift Enter for a new line", 12., 450., MUTED))
+                        .child(gap())
+                        .child(cancel())
+                        .child(button(
+                            "save-note",
+                            if new { "Add note" } else { "Save note" },
+                            &CHECK,
+                            true,
+                            !s.input.text.trim().is_empty(),
+                            |s, _| s.submit_note(),
+                        )),
+                )
+        }
+        Dialog::Jump => panel("Go to sheet", &RAIL, WHITE)
+            .child(
+                field().child(
+                    editor(s)
+                        .key("page-input")
+                        .label("Page or sheet label")
+                        .single_line()
+                        .placeholder(
+                            format!("Page 1–{} or sheet label", s.doc.plan.sheets.len()),
+                            c(MUTED),
+                        )
+                        .on_submit(|s: &mut State, _| s.submit_jump()),
+                ),
+            )
+            .child(
+                row()
+                    .w_full()
+                    .items_center()
+                    .gap(6.)
+                    .child(gap())
+                    .child(cancel())
+                    .child(button(
+                        "go",
+                        "Go to sheet",
+                        &RIGHT,
+                        true,
+                        s.resolve_jump().is_some(),
+                        |s, _| s.submit_jump(),
+                    )),
+            ),
+        Dialog::Delivery => delivery(s),
+        Dialog::Settings => settings(s),
+        Dialog::Help => shortcuts(),
+        Dialog::Error(msg) => panel("Review needs attention", &WARNING, ACCENT)
+            .child(description(msg))
+            .child(row().w_full().child(gap()).child(button(
+                "ok",
+                "OK",
+                &CHECK,
+                true,
+                true,
+                |s, _| s.dismiss(),
+            ))),
+        Dialog::Clear => panel("Clear this sheet?", &TRASH, ACCENT)
+            .child(description(
+                "This removes the marks on this sheet. You can undo each removal.",
+            ))
+            .child(
+                row()
+                    .w_full()
+                    .gap(8.)
+                    .child(gap())
+                    .child(cancel())
+                    .child(button(
+                        "clear-confirm",
+                        "Clear marks",
+                        &TRASH,
+                        true,
+                        true,
+                        |s, _| s.clear(),
+                    )),
+            ),
+        Dialog::Close => {
+            if s.session.is_some() {
+                panel("Recording in progress", &MIC, ACCENT)
+                    .child(description(
+                        "Finish and save the review before closing Redline.",
+                    ))
+                    .child(
+                        row()
+                            .w_full()
+                            .gap(8.)
+                            .child(gap())
+                            .child(cancel())
+                            .child(button(
+                                "finish",
+                                "Finish recording",
+                                &EXPORT,
+                                true,
+                                true,
+                                |s, _| s.toggle(),
+                            )),
+                    )
+            } else {
+                panel("Saving review", &PACKAGE, WHITE).child(description(
+                    "The review is still exporting. Redline will show the ZIP when it is ready.",
+                ))
+            }
+        }
+    };
+    el().key("overlay")
+        .absolute(0., 0.)
+        .size(w, h)
+        .fill(Color::BLACK.alpha(0.54))
+        .center()
+        .child(content)
+}

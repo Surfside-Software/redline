@@ -1,15 +1,25 @@
 [package]
 name = "redline"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 publish = false
 
 [dependencies]
-rune = { git = "https://github.com/anomalyco/rune", rev = "cae852d8eabd084f5cc92059277c3b0fa2ec137d" }
+rune = { git = "https://github.com/anomalyco/rune", rev = "cae852d8eabd084f5cc92059277c3b0fa2ec137d", features = ["native-file-dialog"] }
 rune-media = { git = "https://github.com/anomalyco/rune", rev = "cae852d8eabd084f5cc92059277c3b0fa2ec137d" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 resvg = "0.50"
+pdfium-bundled = { version = "=0.2.0", features = ["bundled"] }
+# PDFium 8066 provides the 7881 API. Later pdfium_latest bindings need newer symbols.
+pdfium-render = "=0.9.3"
+lopdf = { version = "0.48", default-features = false }
+sha2 = "0.11"
+zip = { version = "9.9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+tempfile = "3"
+open = "5"
+dirs = "6"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
 
 [profile.dev.package."tiny-skia@0.12.0"]
 opt-level = 2
@@ -23,3 +33,6 @@ naga = { git = "https://github.com/anomalyco/rune", rev = "cae852d8eabd084f5cc92
 
 [profile.dev]
 debug = 0
+
+[target.'cfg(windows)'.build-dependencies]
+winresource = { version = "0.1.34", default-features = false }
