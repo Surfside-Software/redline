@@ -10,11 +10,13 @@ use std::{io::Read, thread, time::Instant};
 use tempfile::TempDir;
 use zip::ZipArchive;
 
+const EXAMPLE: &[u8] = include_bytes!("../assets/calloway.pdf");
+
 fn viewer() -> (Runtime<State>, TempDir) {
     let dir = tempfile::tempdir().unwrap();
-    let doc = Workspace::load(None, None, None).unwrap();
+    let doc = Workspace::load(Path::new("assets/calloway.pdf"), None, Some(3)).unwrap();
     let state = State::new(
-        doc,
+        Some(doc),
         dir.path().join("reviews"),
         Some(dir.path().join("drafts")),
     );
@@ -448,13 +450,37 @@ fn drop_plan(rt: &mut Runtime<State>, path: PathBuf) {
     // drop on separate frames as a native file manager does.
     rt.settle_all();
     rt.frame(0.05);
-    let at = rt.find("sheet");
+    let at = rt.find("sheet").or_else(|| rt.find("window"));
     rt.drag_files(vec![path.clone()], at);
     rt.frame(0.05);
     rt.drop_files(vec![path], at);
     for _ in 0..4 {
         rt.frame(0.025);
     }
+}
+
+#[test]
+fn starts_empty_and_opens_the_first_dropped_plan() {
+    let dir = tempfile::tempdir().unwrap();
+    let drafts = dir.path().join("drafts");
+    let state = State::new(None, dir.path().join("reviews"), Some(drafts.clone()));
+    let mut rt = app(state).headless_runtime(
+        DEFAULT_SIZE,
+        Env {
+            system_dark: true,
+            scale: 1.,
+        },
+    );
+    rt.frame(0.);
+    assert!(rt.find("open").is_some());
+    assert!(rt.find("sheet").is_none());
+    key(&mut rt, Key::Command('s'));
+    assert!(matches!(rt.state.request_close(), CloseResponse::Close));
+    assert!(!drafts.exists());
+    drop_plan(&mut rt, PathBuf::from("assets/studio.svg"));
+    settle(&mut rt);
+    assert_eq!(rt.state.doc.name, "studio.svg");
+    assert!(rt.find("sheet").is_some());
 }
 
 #[test]

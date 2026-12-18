@@ -423,6 +423,9 @@ impl State {
 }
 
 pub fn key_up(s: &mut State, e: &KeyEvent, _: &mut Tx) -> bool {
+    if s.doc.0.is_none() {
+        return false;
+    }
     match &e.key {
         Key::Command(' ') if s.space_pan => s.space_pan = false,
         Key::Command('i') if s.doc.board.hidden => s.change(Change::HideMarks(false)),
@@ -448,6 +451,7 @@ pub fn on_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
     }
     match &e.key {
         Key::Command('o') => s.open(tx),
+        _ if s.doc.0.is_none() => return false,
         Key::Command('z') => s.undo(e.mods.shift),
         Key::Command('y') => s.undo(true),
         Key::Command('g') => s.jump(tx),

@@ -248,16 +248,6 @@ fn header(s: &State, w: f32) -> El {
             .truncate_fade()
             .help(&s.doc.name),
     );
-    if s.doc.sample && !compact {
-        name = name.child(
-            el().radius(4.)
-                .fill(c(FIELD))
-                .px(7.)
-                .h(21.)
-                .center()
-                .child(label("Sample", 11.5, 580., INK)),
-        );
-    }
     head.child(name).child(recording(s, compact)).child(square(
         "settings",
         "Review settings",
@@ -523,6 +513,47 @@ fn footer(s: &State, w: f32) -> El {
 
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     let (w, h) = cx.window_size();
+    let mut root =
+        col()
+            .key("window")
+            .size(w, h)
+            .fill(c(PANEL))
+            .on_drop_files(|s: &mut State, paths, tx| {
+                if s.dialog == Dialog::None
+                    && let Some(path) = paths.first()
+                {
+                    s.load(path.clone(), tx);
+                }
+            });
+    if s.doc.0.is_none() {
+        root = root
+            .center()
+            .gap(16.)
+            .child(symbol(&LOGO, 56., 0xff415b))
+            .child(label("Redline", 28., 730., WHITE))
+            .child(label(
+                if s.busy() {
+                    "Opening plan…"
+                } else {
+                    "Drop a PDF or SVG here"
+                },
+                16.,
+                450.,
+                INK,
+            ))
+            .child(button(
+                "open",
+                "Open plan",
+                &FOLDER,
+                true,
+                !s.locked(),
+                State::open,
+            ));
+        if s.dialog != Dialog::None {
+            root = root.child(dialogs::view(s, w, h));
+        }
+        return root;
+    }
     let rail = if !s.sidebar {
         0.
     } else if w < 990. {
@@ -536,17 +567,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         body = body.child(rail::view(s, rail, height));
     }
     body = body.child(stage::view(s, (w - rail).max(64.), height, cx.env().scale));
-    let mut root = col()
-        .key("window")
-        .size(w, h)
-        .fill(c(PANEL))
-        .on_drop_files(|s: &mut State, paths, tx| {
-            if s.dialog == Dialog::None
-                && let Some(path) = paths.first()
-            {
-                s.load(path.clone(), tx);
-            }
-        })
+    root = root
         .child(header(s, w))
         .child(rule())
         .child(tools(s, w))

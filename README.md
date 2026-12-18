@@ -10,10 +10,10 @@
 
 The film uses AI-generated voices and illustrates an agent reading the review. Redline records the instructions. You choose which agent gets the ZIP and what it can edit.
 
-## Try it on a sample plan
+## Review your first plan
 
 1. Extract the download. On **Windows**, run `redline.exe` (unsigned). On **Linux**, run `chmod +x redline && ./redline` or install the desktop launcher with `sh packaging/install-linux.sh`.
-2. Redline opens a fictional 15-sheet house plan. Find the kitchen on A-101, press **C** and drag a cloud around the island. Press **N** and click the edge of the cloud to attach a note. Press Enter to save.
+2. Choose **Open plan** or drop a PDF or SVG onto the window. Press **C** and drag a cloud around the area you want changed. Press **N** and click the edge of the cloud to attach a note. Press Enter to save.
 3. Press **Ctrl S** to export a silent review. Open `START-HERE.md` in the ZIP to see the sheet, note and coordinates for your cloud.
 4. For a narrated review, install **FFmpeg** with libx264 and AAC. Put it on your PATH or beside Redline. On Windows, you can use `winget install Gyan.FFmpeg`. Press **Ctrl R**, talk through another change and choose **Finish**.
 
@@ -99,4 +99,4 @@ The narrated test drives Rune with a fake input and checks streams with FFprobe.
 
 ## License
 
-[MIT](LICENSE) © 2026 Stephen Frederick. The bundled sample, fonts and libraries retain their [third-party notices](assets/notices).
+[MIT](LICENSE) © 2026 Stephen Frederick. The demo materials, fonts and libraries retain their [third-party notices](assets/notices).

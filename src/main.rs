@@ -31,7 +31,6 @@ use std::{
 };
 use view::Projection;
 
-const EXAMPLE: &[u8] = include_bytes!("../assets/calloway.pdf");
 const DEFAULT_SIZE: (f32, f32) = (1360., 900.);
 const COLORS: [[u8; 3]; 5] = [
     [224, 39, 66],
@@ -44,7 +43,6 @@ const WIDTHS: [f32; 3] = [1.8, 3., 5.];
 
 struct Workspace {
     name: String,
-    sample: bool,
     plan: Arc<Plan>,
     raster: Raster,
     board: Board,
@@ -55,24 +53,13 @@ struct Workspace {
 }
 
 impl Workspace {
-    fn load(
-        path: Option<&Path>,
-        drafts: Option<&Path>,
-        page: Option<usize>,
-    ) -> Result<Self, String> {
-        let (name, source) = if let Some(path) = path {
-            let data =
-                fs::read(path).map_err(|e| format!("Cannot open {}. {e}", path.display()))?;
-            (
-                path.file_name()
-                    .unwrap_or_default()
-                    .to_string_lossy()
-                    .into_owned(),
-                data,
-            )
-        } else {
-            ("Calloway Residence.pdf".into(), EXAMPLE.to_vec())
-        };
+    fn load(path: &Path, drafts: Option<&Path>, page: Option<usize>) -> Result<Self, String> {
+        let source = fs::read(path).map_err(|e| format!("Cannot open {}. {e}", path.display()))?;
+        let name = path
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
         let plan = Arc::new(Plan::load(source)?);
         let mut draft_error = None;
         let saved = drafts.and_then(|root| {
@@ -81,13 +68,7 @@ impl Workspace {
                 None
             })
         });
-        let mut board = saved.unwrap_or_else(|| {
-            let mut board = Board::new(&plan.sheets);
-            if path.is_none() {
-                board.active_page = 3;
-            }
-            board
-        });
+        let mut board = saved.unwrap_or_else(|| Board::new(&plan.sheets));
         if let Some(number) = page {
             if !(1..=plan.sheets.len()).contains(&number) {
                 return Err(format!("Choose a page from 1 to {}.", plan.sheets.len()));
@@ -98,7 +79,6 @@ impl Workspace {
         let history = plan.sheets.iter().map(|_| History::default()).collect();
         Ok(Self {
             name,
-            sample: path.is_none(),
             plan,
             raster,
             next_id: board.next_id(),
@@ -125,8 +105,23 @@ enum Dialog {
     Clear,
 }
 
+// Only the editor view and its handlers access the active workspace.
+struct ActivePlan(Option<Workspace>);
+
+impl std::ops::Deref for ActivePlan {
+    type Target = Workspace;
+    fn deref(&self) -> &Workspace {
+        self.0.as_ref().expect("editor requires an open plan")
+    }
+}
+impl std::ops::DerefMut for ActivePlan {
+    fn deref_mut(&mut self) -> &mut Workspace {
+        self.0.as_mut().expect("editor requires an open plan")
+    }
+}
+
 struct State {
-    doc: Workspace,
+    doc: ActivePlan,
     drafts: Option<PathBuf>,
     output: PathBuf,
     sidebar: bool,
@@ -158,14 +153,14 @@ struct State {
 }
 
 impl State {
-    fn new(doc: Workspace, output: PathBuf, drafts: Option<PathBuf>) -> Self {
+    fn new(doc: Option<Workspace>, output: PathBuf, drafts: Option<PathBuf>) -> Self {
         let dialog = doc
-            .draft_error
-            .clone()
+            .as_ref()
+            .and_then(|d| d.draft_error.clone())
             .map(Dialog::Error)
             .unwrap_or_default();
         Self {
-            doc,
+            doc: ActivePlan(doc),
             drafts,
             output,
             sidebar: true,
@@ -230,7 +225,9 @@ impl State {
         self.dialog = Dialog::Error(e);
     }
     fn save(&mut self) {
-        if let Some(root) = &self.drafts {
+        if self.doc.0.is_some()
+            && let Some(root) = &self.drafts
+        {
             let error = draft::save(root, &self.doc.plan, &self.doc.board)
                 .err()
                 .map(|e| {
@@ -245,7 +242,10 @@ impl State {
         }
     }
     fn unsaved(&self) -> bool {
-        self.doc.edited_since_export && self.doc.draft_error.is_some()
+        self.doc
+            .0
+            .as_ref()
+            .is_some_and(|doc| doc.edited_since_export && doc.draft_error.is_some())
     }
     fn on_close(&mut self) {
         // Rune fast-exits after its native close hooks, skipping Drop on State.
@@ -301,7 +301,7 @@ impl State {
         let drafts = self.drafts.clone();
         self.loading = Some(recv);
         std::thread::spawn(move || {
-            let _ = send.send(Workspace::load(Some(&path), drafts.as_deref(), None));
+            let _ = send.send(Workspace::load(&path, drafts.as_deref(), None));
         });
         tx.wake_after(Duration::from_millis(20));
     }
@@ -348,7 +348,7 @@ fn poll(s: &mut State, _: f64, tx: &mut Tx) -> bool {
                     .unwrap_or_else(|_| Err("Cannot open this plan. The loader stopped.".into()))
                 {
                     Ok(doc) => {
-                        s.doc = doc;
+                        s.doc = ActivePlan(Some(doc));
                         s.navigation = navigation::Navigation::default();
                         s.selected = None;
                         s.hover_note = None;
@@ -373,14 +373,20 @@ fn poll(s: &mut State, _: f64, tx: &mut Tx) -> bool {
             }
         }
     }
+    if s.doc.0.is_none() {
+        if s.loading.is_some() {
+            tx.wake_after(Duration::from_millis(16));
+        }
+        return changed;
+    }
     if s.pending_scroll {
         s.scroll_current(tx);
     }
     let visible = s.visible();
-    match s
-        .doc
+    let doc = &mut *s.doc;
+    match doc
         .raster
-        .tick(&s.doc.plan, &visible, s.density, s.sidebar && !s.marks_tab)
+        .tick(&doc.plan, &visible, s.density, s.sidebar && !s.marks_tab)
     {
         Ok(redraw) => changed |= redraw,
         Err(e) => {
@@ -456,13 +462,18 @@ fn main() -> Result<(), String> {
                 .join("Redline")
         });
     let mut issue = None;
-    let doc = Workspace::load(path.as_deref(), drafts.as_deref(), page).or_else(|e| {
-        if headless || path.is_none() {
-            return Err(e);
-        }
-        issue = Some(e);
-        Workspace::load(None, drafts.as_deref(), None)
-    })?;
+    let doc = match path {
+        Some(path) => match Workspace::load(&path, drafts.as_deref(), page) {
+            Ok(doc) => Some(doc),
+            Err(e) if headless => return Err(e),
+            Err(e) => {
+                issue = Some(e);
+                None
+            }
+        },
+        None if page.is_some() => return Err("Provide a plan with --page.".into()),
+        None => None,
+    };
     let mut state = State::new(doc, folder, drafts);
     if let Some(e) = issue {
         state.error(e);
@@ -485,7 +496,7 @@ fn app(state: State) -> rune::App<State> {
         .on_key_capture(edit::on_key)
         .on_key_up_capture(edit::key_up)
         .on_focus(|s, focused, _| {
-            if !focused {
+            if !focused && s.doc.0.is_some() {
                 s.release_holds();
             }
         })
