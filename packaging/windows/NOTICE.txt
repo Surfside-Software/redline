@@ -1,0 +1,14 @@
+Redline invokes ffmpeg.exe as a separate program for narrated reviews.
+This limited build accepts raw video and WAV audio and writes H.264/AAC MP4.
+
+FFmpeg 8.0.4, copyright the FFmpeg developers (https://ffmpeg.org/)
+x264 c24e06c, copyright the x264 developers (https://www.videolan.org/developers/x264.html)
+
+The encoder is distributed under the GNU General Public License, version 2
+or later, without warranty. See COPYING.GPLv2, LICENSE.md and COPYING.
+Redline's MIT license does not apply to the encoder.
+
+Download Redline-Encoder-Source.tar.gz from the same Redline release as
+your Windows ZIP at https://github.com/Surfside-Software/redline/releases
+for both complete source trees and the build script. Extract it and run
+bash build-encoder.sh on Ubuntu 24.04 with the packages listed in the script.

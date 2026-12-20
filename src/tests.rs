@@ -562,14 +562,21 @@ fn compact_controls_stay_inside_the_window() {
 }
 
 #[test]
-fn denied_mic_preserves_marks_and_does_not_claim_success() {
+fn recording_setup_failures_preserve_marks_and_allow_retry() {
     let (mut rt, _dir) = viewer();
     draw(&mut rt);
+    rt.state
+        .encoder_check
+        .request((), |()| Err("Missing encoder".into()));
+    wait_for_worker(&mut rt);
+    assert!(matches!(&rt.state.dialog, Dialog::Error(e) if e == "Missing encoder"));
+    assert!(rt.state.session.is_none());
+    rt.click("ok");
     FakeMicrophone::silence()
         .permission(rune_media::MicPermission::Denied)
         .install();
-    rt.state.encoder_checked = true;
-    rt.click("record");
+    rt.state.encoder_check.request((), |()| Ok(()));
+    wait_for_worker(&mut rt);
     rt.frame(0.1);
     assert!(rt.state.session.is_none());
     assert!(
@@ -650,6 +657,7 @@ fn interrupted_mic_and_unavailable_destination_can_be_retried() {
     FakeMicrophone::sine(440., 0.35).unplug_after(0.6).install();
     draw(&mut rt);
     rt.click("record");
+    settle(&mut rt);
     rt.frame(0.25);
     rt.frame(0.65);
     rt.frame(0.05);
@@ -840,6 +848,7 @@ fn narrated_review() {
     .install();
     draw(&mut rt);
     rt.click("record");
+    settle(&mut rt);
     rt.frame(0.25);
     assert!(rt.state.session.is_some());
     let (x, y) = rt.find("sheet").unwrap();

@@ -180,14 +180,24 @@ fn ffmpeg() -> Command {
     command
 }
 
+fn encoder_error(reason: &str) -> String {
+    #[cfg(windows)]
+    let fix = "Extract the entire Redline ZIP again and keep ffmpeg.exe beside redline.exe.";
+    #[cfg(not(windows))]
+    let fix = "Install FFmpeg with libx264 and AAC on PATH or beside Redline.";
+    format!("{reason} {fix} You can still export without narration.")
+}
+
 pub fn check_encoder() -> Result<(), String> {
     let info = ffmpeg()
         .args(["-hide_banner", "-encoders"])
         .output()
-        .map_err(|e| format!("Recording needs FFmpeg on PATH or beside Redline. {e}"))?;
+        .map_err(|e| encoder_error(&format!("Cannot start FFmpeg. {e}")))?;
     let encoders = String::from_utf8_lossy(&info.stdout);
     if !info.status.success() || !encoders.contains(" libx264 ") || !encoders.contains(" aac ") {
-        return Err("Install FFmpeg with the libx264 and AAC encoders to record.".into());
+        return Err(encoder_error(
+            "FFmpeg could not provide H.264 and AAC encoding.",
+        ));
     }
     Ok(())
 }
@@ -235,7 +245,7 @@ pub fn video(
         ])
         .stdin(Stdio::piped())
         .spawn()
-        .map_err(|e| format!("Cannot start FFmpeg. {e}"))?;
+        .map_err(|e| encoder_error(&format!("Cannot start FFmpeg. {e}")))?;
     let result = replay(timeline, plan, child.stdin.take().unwrap(), progress);
     let status = child.wait().map_err(|e| e.to_string())?;
     if !status.success() {

@@ -152,7 +152,7 @@ struct State {
     delivery: Option<Delivery>,
     copied: bool,
     pending_scroll: bool,
-    encoder_checked: bool,
+    encoder_check: rune::Latest<Result<(), String>>,
 }
 
 impl State {
@@ -192,7 +192,7 @@ impl State {
             delivery: None,
             copied: false,
             pending_scroll: true,
-            encoder_checked: false,
+            encoder_check: rune::Latest::default(),
         }
     }
 
@@ -213,7 +213,7 @@ impl State {
         &mut self.doc.history[i]
     }
     fn busy(&self) -> bool {
-        self.loading.is_busy() || self.export.is_some()
+        self.loading.is_busy() || self.encoder_check.is_busy() || self.export.is_some()
     }
     fn locked(&self) -> bool {
         self.busy() || self.session.is_some() || self.gesture != Gesture::None
@@ -484,6 +484,7 @@ fn app(state: State) -> rune::App<State> {
                 doc.raster.set_waker(wake.clone());
             }
             s.loading.set_waker(wake.clone());
+            s.encoder_check.set_waker(wake.clone());
             s.wake = wake;
         }),
         poll: Some(poll),

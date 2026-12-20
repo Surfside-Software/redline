@@ -12,7 +12,30 @@ permissions:
   contents: read
 
 jobs:
+  encoder:
+    if: inputs.portable
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+      - run: sudo apt-get update && sudo apt-get install -y gcc-mingw-w64-x86-64-posix nasm pkg-config
+      - name: Build Windows recording encoder
+        run: |
+          cd "$RUNNER_TEMP"
+          bash "$GITHUB_WORKSPACE/packaging/windows/build-encoder.sh"
+      - uses: actions/upload-artifact@v6
+        with:
+          name: encoder
+          path: ${{ runner.temp }}/bundle
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v6
+        with:
+          name: encoder-source
+          path: ${{ runner.temp }}/Redline-Encoder-Source.tar.gz
+          if-no-files-found: error
+
   test:
+    needs: encoder
+    if: ${{ !cancelled() && (!inputs.portable || needs.encoder.result == 'success') }}
     strategy:
       fail-fast: false
       matrix:
@@ -32,12 +55,13 @@ jobs:
       - if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          if (!(Get-Command ffmpeg -ErrorAction SilentlyContinue)) {
+          if (!(Get-Command ffprobe -ErrorAction SilentlyContinue)) {
             choco install ffmpeg -y --no-progress
           }
       - run: cargo fmt --check
       - run: cargo build --locked ${{ env.PROFILE }}
-      - run: cargo test --locked ${{ env.PROFILE }} -- --include-ignored
+      - if: runner.os != 'Windows' || !inputs.portable
+        run: cargo test --locked ${{ env.PROFILE }} -- --include-ignored
       - if: ${{ !inputs.portable }}
         run: cargo run --locked -- --snap target/redline.png
       - if: inputs.portable
@@ -53,9 +77,30 @@ jobs:
             cp target/release/redline.exe dist/
           else
             cp target/release/redline dist/
-            cp -R packaging dist/
+            mkdir -p dist/packaging
+            cp packaging/install-linux.sh dist/packaging/
             cp assets/redline.svg dist/assets/
           fi
+      - if: inputs.portable && runner.os == 'Windows'
+        uses: actions/download-artifact@v7
+        with:
+          name: encoder
+          path: dist
+      - name: Test portable recording without a system FFmpeg
+        if: inputs.portable && runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $build = cargo test --locked --release --no-run --message-format=json
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $test = $build | ConvertFrom-Json | Where-Object { $_.profile.test -and $_.executable }
+          Copy-Item $test.executable dist/redline-tests.exe
+          Copy-Item (Get-Command ffprobe.exe).Source "$env:RUNNER_TEMP/ffprobe.exe"
+          $env:PATH = "$env:RUNNER_TEMP;$env:SystemRoot\System32"
+          if (Get-Command ffmpeg.exe -ErrorAction SilentlyContinue) { throw "Unexpected system FFmpeg" }
+          Get-FileHash dist/ffmpeg.exe
+          ./dist/redline-tests.exe --include-ignored
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Remove-Item dist/redline-tests.exe
       - if: inputs.portable
         uses: actions/upload-artifact@v6
         with:

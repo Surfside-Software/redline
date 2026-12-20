@@ -67,10 +67,6 @@ impl State {
     }
 
     fn start(&mut self) -> Result<(), String> {
-        if !self.encoder_checked {
-            export::check_encoder()?;
-            self.encoder_checked = true;
-        }
         fs::create_dir_all(&self.output)
             .and_then(|_| tempfile::NamedTempFile::new_in(&self.output))
             .map_err(|e| format!("Choose a writable review folder in Settings. {e}"))?;
@@ -130,12 +126,11 @@ impl State {
             return;
         }
         self.dismiss();
-        let result = if let Some(session) = self.session.take() {
-            self.stop(session)
-        } else {
-            self.start()
+        let Some(session) = self.session.take() else {
+            self.encoder_check.request((), |()| export::check_encoder());
+            return;
         };
-        if let Err(e) = result {
+        if let Err(e) = self.stop(session) {
             self.error(e);
         }
     }
@@ -181,6 +176,15 @@ impl State {
     }
 
     pub fn poll_recording(&mut self, tx: &mut rune::Tx) -> bool {
+        if let Some(result) = self.encoder_check.take() {
+            // A close prompt or another error during the check cancels recording.
+            if self.dialog == Dialog::None
+                && let Err(e) = result.and_then(|()| self.start())
+            {
+                self.error(e);
+            }
+            return true;
+        }
         if let Some(session) = &mut self.session {
             let display = session.display();
             match &display.0 {

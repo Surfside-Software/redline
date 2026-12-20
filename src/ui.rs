@@ -170,6 +170,7 @@ fn recording(s: &State, compact: bool) -> El {
         let status = match s.encoding {
             Some(p @ 0..=99) => format!("Encoding video  {p}%"),
             _ if s.loading.is_busy() => "Opening plan…".into(),
+            _ if s.encoder_check.is_busy() => "Preparing recording…".into(),
             _ => "Packaging review…".into(),
         };
         let mut block = col().w(166.).gap(7.).child(label(status, 13., 590., WHITE));
