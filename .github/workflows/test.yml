@@ -99,8 +99,9 @@ jobs:
           $env:PATH = "$env:SystemRoot\System32"
           if (Get-Command ffmpeg.exe -ErrorAction SilentlyContinue) { throw "Unexpected system FFmpeg" }
           Get-FileHash dist/ffmpeg.exe
-          ./dist/redline-tests.exe --include-ignored
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          # The release test binary uses the Windows GUI subsystem.
+          $tests = Start-Process ./dist/redline-tests.exe -ArgumentList '--include-ignored' -Wait -NoNewWindow -PassThru
+          if ($tests.ExitCode -ne 0) { throw "Redline tests failed ($($tests.ExitCode))" }
           Remove-Item dist/redline-tests.exe
       - if: inputs.portable
         uses: actions/upload-artifact@v6
