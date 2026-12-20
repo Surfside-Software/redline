@@ -1,6 +1,6 @@
 [package]
 name = "redline"
-version = "0.3.0"
+version = "0.4.0"
 edition = "2024"
 license = "MIT"
 publish = false
@@ -11,6 +11,8 @@ rune-media = { git = "https://github.com/anomalyco/rune", rev = "cae852d8eabd084
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 resvg = "0.50"
+kurbo = "0.13"
+ttf-parser = { version = "0.25", default-features = false, features = ["std"] }
 pdfium-bundled = { version = "=0.2.0", features = ["bundled"] }
 # PDFium 8066 provides the 7881 API. Later pdfium_latest bindings need newer symbols.
 pdfium-render = "=0.9.3"

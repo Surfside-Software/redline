@@ -12,7 +12,7 @@ macro_rules! glyph {
 pub static LOGO: Icon = Icon {
     name: "redline",
     view: 32.,
-    body: r#"<path fill="currentColor" d="M2 27 9 5h14.2a6.6 6.6 0 0 1 1.9 12.9L30 27h-6.7l-6-12.8h4.3a2.6 2.6 0 1 0 0-5.2h-8.3L7.6 27Z M10.5 27l4.3-13.8H18L16.2 19H21l1.9 4h-8.1l-1.2 4Z"/>"#,
+    body: r##"<rect width="32" height="32" rx="8" fill="#e52542"/><path fill="white" d="M7 6h11a7 7 0 0 1 2 13.7L26 26h-6.4l-7-8v-2.4H18a2.6 2.6 0 1 0 0-5.2h-6.4V26H7z"/><path fill="#e52542" d="M4 21.6 15 17v3.2L4 24.8z"/>"##,
 };
 
 glyph!(
@@ -48,10 +48,7 @@ glyph!(
     CLOUD,
     "M7 5a3.1 3.1 0 0 1 5-1 3.35 3.35 0 0 1 5.8 2 3.45 3.45 0 0 1 3 5.5 3.6 3.6 0 0 1-2 6 3.5 3.5 0 0 1-6 2 3.5 3.5 0 0 1-6.3-1 3.6 3.6 0 0 1-3-5.8 3.6 3.6 0 0 1 1-6A3 3 0 0 1 7 5Z"
 );
-glyph!(
-    NOTE,
-    "M5 3h14a2 2 0 0 1 2 2v10l-6 6H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2ZM15 21v-6h6M7.5 8h9m-9 4H12"
-);
+glyph!(LEADER, "M3 20 11 9h10M3 14v6h6M14 5h7M14 13h5");
 glyph!(
     HAND,
     "M7 12V5a1.65 1.65 0 0 1 3.3 0v5-6.5a1.65 1.65 0 0 1 3.3 0V10 5a1.65 1.65 0 0 1 3.3 0v6-3a1.6 1.6 0 0 1 3.2 0v6a7.7 7.7 0 0 1-7.7 7.7c-3 0-5.2-1.3-6.7-4L2.8 12a1.65 1.65 0 0 1 2.7-1.7L7 12Z"
@@ -108,7 +105,7 @@ pub fn tool(t: Tool) -> &'static Icon {
         Tool::Box => &BOX,
         Tool::Oval => &OVAL,
         Tool::Cloud => &CLOUD,
-        Tool::Note => &NOTE,
+        Tool::MLeader => &LEADER,
         Tool::Eraser => &ERASER,
     }
 }

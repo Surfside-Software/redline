@@ -118,7 +118,21 @@ fn pages(s: &State, w: f32, h: f32) -> El {
         ));
     }
     for i in range.clone() {
-        list = list.child(page(s, i, w - 16.));
+        // Most sheets are unmarked. Their contents only change on thumbnail
+        // arrival, activation, resize or a different source revision.
+        let build = || page(s, i, w - 16.);
+        let item = if s.doc.board.layers[i].marks.is_empty() {
+            let version = (
+                &s.doc.plan.hash,
+                w.to_bits(),
+                i == s.index(),
+                s.doc.raster.thumbnail(i).is_some(),
+            );
+            rune::memo(format!("page-{}", i + 1), version, build)
+        } else {
+            build()
+        };
+        list = list.child(item);
     }
     if range.end < s.doc.plan.sheets.len() {
         list = list.child(button(
@@ -146,17 +160,12 @@ fn marks(s: &State, w: f32, h: f32) -> El {
             .padding(20.)
             .gap(9.)
             .child(el().h(13.))
-            .child(symbol(&NOTE, 26., MUTED))
+            .child(symbol(&LEADER, 26., MUTED))
             .child(label("No marks yet", 14., 600., WHITE))
             .child(
-                label(
-                    "Draw on the plan or add a note to start the list.",
-                    12.5,
-                    450.,
-                    MUTED,
-                )
-                .w(w - 40.)
-                .wrap(),
+                label("Draw on the plan to start the list.", 12.5, 450., MUTED)
+                    .w(w - 40.)
+                    .wrap(),
             );
     }
     let mut list = col().w(w).py(8.).gap(4.);
@@ -225,7 +234,7 @@ fn marks(s: &State, w: f32, h: f32) -> El {
             };
             let mut controls = row().w(w).px(11.).gap(5.).child(
                 action(format!("edit-{id}"), caption, true, move |s, tx| {
-                    s.visit(n);
+                    s.switch_page(n, false);
                     if let Some(m) = s.doc.board.page().marks.iter().find(|m| m.id == id) {
                         s.note(m.clone(), tx);
                     }
@@ -236,7 +245,7 @@ fn marks(s: &State, w: f32, h: f32) -> El {
             );
             controls = controls.child(gap()).child(
                 action(format!("delete-{id}"), "Remove mark", true, move |s, _| {
-                    s.visit(n);
+                    s.switch_page(n, false);
                     s.remove(id);
                 })
                 .size(26., 25.)

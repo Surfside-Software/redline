@@ -9,6 +9,13 @@ fn draw_mark(mut result: Shape, m: &Mark, p: Projection) -> Shape {
         let points: Vec<_> = line.into_iter().map(|v| p.screen(v)).collect();
         result = result.stroke(points, (ink.width * p.scale).max(0.6), color);
     }
+    if m.tool == Tool::MLeader {
+        let mut text = rune::Path::new();
+        for contour in m.lettering() {
+            text = text.polygon(contour.into_iter().map(|v| p.screen(v)).collect::<Vec<_>>());
+        }
+        result = result.fill_path(&text, color);
+    }
     result
 }
 
@@ -31,6 +38,11 @@ fn overlay(s: &State, i: usize, p: Projection) -> Shape {
                 shape = draw_mark(shape, mark, p);
             }
         }
+        if i == s.index()
+            && let Gesture::Leader(mark) = &s.gesture
+        {
+            shape = draw_mark(shape, mark, p);
+        }
         if let Some(edit) = edit {
             shape = draw_mark(shape, &edit.preview, p);
         }
@@ -42,11 +54,7 @@ fn overlay(s: &State, i: usize, p: Projection) -> Shape {
             let [x, y] = p.screen([x, y]);
             let [r, b] = p.screen([r, b]);
             let blue = c(0x0072e3);
-            let pad = if mark.tool == Tool::Note {
-                mark.width * p.scale * 7.
-            } else {
-                3.
-            };
+            let pad = 3.;
             shape = shape.stroke(
                 vec![
                     [x - pad, y - pad],
@@ -114,9 +122,13 @@ pub fn view(s: &State, w: f32, h: f32, dpi: f32) -> El {
         })
         .cursor(cursor)
         .pointer_buttons([PointerButton::Middle, PointerButton::Secondary])
-        .on_pointer_move_local(|s: &mut State, point, _| {
+        .on_pointer_move_local(|s: &mut State, point, tx| {
+            let before = (s.hover_note, s.doc.board.cursor);
             if !point.pressing {
                 s.pointer([point.x, point.y]);
+            }
+            if before == (s.hover_note, s.doc.board.cursor) {
+                tx.live_only();
             }
         })
         .on_hover_change(|s: &mut State, inside, _| {
@@ -157,9 +169,16 @@ pub fn view(s: &State, w: f32, h: f32, dpi: f32) -> El {
     for &(i, p) in &pages {
         let [x, y] = p.offset;
         let [pw, ph] = p.paper.map(|v| v * p.scale);
-        let mut paper = el().size(pw, ph).absolute(x, y).fill(Color::WHITE).inert();
+        let mut paper = el().size(pw, ph).absolute(x, y).inert();
         if let Some(pix) = s.doc.raster.base(i) {
             paper = paper.pixels(pix);
+        } else {
+            // Jumping past the warm sheets should never flash a white rectangle.
+            paper = paper
+                .fill(c(LINE))
+                .border(1., c(0x555c66))
+                .center()
+                .child(label(format!("Loading sheet {}…", i + 1), 12., 500., MUTED));
         }
         if i == s.index() {
             paper = paper.key("paper");

@@ -1,4 +1,5 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+#![forbid(unsafe_code)]
 
 mod annotate;
 mod document;
@@ -6,6 +7,7 @@ mod draft;
 mod edit;
 mod export;
 mod ink;
+mod leader;
 mod navigation;
 mod package;
 mod raster;
@@ -26,7 +28,7 @@ use rune::{AppSpec, CloseResponse, FileDialogOptions, TextEdit, Tx};
 use std::{
     fs,
     path::{Path, PathBuf},
-    sync::{Arc, mpsc},
+    sync::Arc,
     time::Duration,
 };
 use view::Projection;
@@ -75,7 +77,7 @@ impl Workspace {
             }
             board.active_page = number;
         }
-        let raster = Raster::new(plan.clone(), board.index())?;
+        let raster = Raster::new(&plan, board.index())?;
         let history = plan.sheets.iter().map(|_| History::default()).collect();
         Ok(Self {
             name,
@@ -90,7 +92,7 @@ impl Workspace {
     }
 }
 
-#[derive(PartialEq, Default, Clone)]
+#[derive(PartialEq, Default)]
 enum Dialog {
     #[default]
     None,
@@ -139,12 +141,13 @@ struct State {
     density: f32,
     dialog: Dialog,
     input: TextEdit,
-    loading: Option<mpsc::Receiver<Result<Workspace, String>>>,
+    loading: rune::Latest<Result<Workspace, String>>,
+    wake: rune::Waker,
     session: Option<Session>,
     scratch: Option<tempfile::TempDir>,
     take: Option<Arc<Take>>,
     include_take: bool,
-    export: Option<mpsc::Receiver<recording::Update>>,
+    export: Option<recording::Export>,
     encoding: Option<u8>,
     delivery: Option<Delivery>,
     copied: bool,
@@ -178,7 +181,8 @@ impl State {
             density: 1.,
             dialog,
             input: TextEdit::default(),
-            loading: None,
+            loading: rune::Latest::default(),
+            wake: Arc::new(|| {}),
             session: None,
             scratch: None,
             take: None,
@@ -209,7 +213,7 @@ impl State {
         &mut self.doc.history[i]
     }
     fn busy(&self) -> bool {
-        self.loading.is_some() || self.export.is_some()
+        self.loading.is_busy() || self.export.is_some()
     }
     fn locked(&self) -> bool {
         self.busy() || self.session.is_some() || self.gesture != Gesture::None
@@ -275,8 +279,8 @@ impl State {
             ..Default::default()
         }
         .filter("Plans", &["pdf", "svg"]);
-        tx.open_file(options, |s: &mut State, result, tx| match result {
-            Ok(Some(path)) => s.load(path, tx),
+        tx.open_file(options, |s: &mut State, result, _| match result {
+            Ok(Some(path)) => s.load(path),
             Ok(None) => {}
             Err(e) => s.error(format!(
                 "Cannot open the file picker. Drop a PDF or SVG onto the plan. {}",
@@ -285,7 +289,7 @@ impl State {
         });
     }
 
-    fn load(&mut self, path: PathBuf, tx: &mut Tx) {
+    fn load(&mut self, path: PathBuf) {
         if self.locked() {
             return;
         }
@@ -297,13 +301,11 @@ impl State {
             return;
         }
         self.dismiss();
-        let (send, recv) = mpsc::channel();
         let drafts = self.drafts.clone();
-        self.loading = Some(recv);
-        std::thread::spawn(move || {
-            let _ = send.send(Workspace::load(&path, drafts.as_deref(), None));
+        self.loading.request(path, move |path| {
+            std::panic::catch_unwind(|| Workspace::load(&path, drafts.as_deref(), None))
+                .unwrap_or_else(|_| Err("Cannot open this plan. The loader stopped.".into()))
         });
-        tx.wake_after(Duration::from_millis(20));
     }
 
     fn change_folder(&mut self, tx: &mut Tx) {
@@ -338,45 +340,35 @@ impl State {
 }
 
 fn poll(s: &mut State, _: f64, tx: &mut Tx) -> bool {
-    let mut changed = s.poll_recording();
-    if let Some(loader) = &s.loading {
-        match loader.try_recv() {
-            Err(mpsc::TryRecvError::Empty) => {}
-            result => {
-                s.loading = None;
-                match result
-                    .unwrap_or_else(|_| Err("Cannot open this plan. The loader stopped.".into()))
-                {
-                    Ok(doc) => {
-                        s.doc = ActivePlan(Some(doc));
-                        s.navigation = navigation::Navigation::default();
-                        s.selected = None;
-                        s.hover_note = None;
-                        s.space_pan = false;
-                        s.take = None;
-                        s.scratch = None;
-                        s.delivery = None;
-                        s.dialog = s
-                            .doc
-                            .draft_error
-                            .clone()
-                            .map(Dialog::Error)
-                            .unwrap_or_default();
-                        s.gesture = Gesture::None;
-                        s.marks_tab = false;
-                        s.pending_scroll = true;
-                        tx.scroll_to_instant("pages", 0., 0.);
-                    }
-                    Err(e) => s.error(e),
-                }
-                changed = true;
+    let mut changed = s.poll_recording(tx);
+    if let Some(result) = s.loading.take() {
+        match result {
+            Ok(doc) => {
+                doc.raster.set_waker(s.wake.clone());
+                s.doc = ActivePlan(Some(doc));
+                s.navigation = navigation::Navigation::default();
+                s.selected = None;
+                s.hover_note = None;
+                s.space_pan = false;
+                s.take = None;
+                s.scratch = None;
+                s.delivery = None;
+                s.dialog = s
+                    .doc
+                    .draft_error
+                    .clone()
+                    .map(Dialog::Error)
+                    .unwrap_or_default();
+                s.gesture = Gesture::None;
+                s.marks_tab = false;
+                s.pending_scroll = true;
+                tx.scroll_to_instant("pages", 0., 0.);
             }
+            Err(e) => s.error(e),
         }
+        changed = true;
     }
     if s.doc.0.is_none() {
-        if s.loading.is_some() {
-            tx.wake_after(Duration::from_millis(16));
-        }
         return changed;
     }
     if s.pending_scroll {
@@ -394,9 +386,7 @@ fn poll(s: &mut State, _: f64, tx: &mut Tx) -> bool {
             changed = true;
         }
     }
-    if s.doc.raster.rendering() || s.loading.is_some() {
-        tx.wake_after(Duration::from_millis(16));
-    } else if s.session.is_some() || s.export.is_some() {
+    if s.session.is_some() || s.export.is_some() {
         tx.wake_after(Duration::from_millis(65));
     }
     changed
@@ -489,10 +479,20 @@ fn main() -> Result<(), String> {
 fn app(state: State) -> rune::App<State> {
     let spec = AppSpec {
         min_size: Some((800., 520.)),
+        setup: Some(|s: &mut State, wake| {
+            if let Some(doc) = &s.doc.0 {
+                doc.raster.set_waker(wake.clone());
+            }
+            s.loading.set_waker(wake.clone());
+            s.wake = wake;
+        }),
         poll: Some(poll),
         ..AppSpec::without_init("Redline", DEFAULT_SIZE, ui::view)
     };
     spec.with_state(state)
+        .settle_ready(Duration::from_secs(10), |s| {
+            !s.busy() && s.doc.0.as_ref().is_none_or(|d| !d.raster.rendering())
+        })
         .on_key_capture(edit::on_key)
         .on_key_up_capture(edit::key_up)
         .on_focus(|s, focused, _| {

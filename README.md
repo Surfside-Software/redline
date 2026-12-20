@@ -8,18 +8,18 @@
 
 [Full demo with sound (MP4, 1 min 35 sec)](https://github.com/Surfside-Software/redline/releases/download/v0.2.0/Redline.mp4) · [Captions](https://github.com/Surfside-Software/redline/releases/download/v0.2.0/Redline.srt)
 
-The film uses AI-generated voices and illustrates an agent reading the review. Redline records the instructions. You choose which agent gets the ZIP and what it can edit.
+The v0.2 demo uses AI-generated voices and illustrates an agent reading the review. Redline records the instructions. You choose which agent gets the ZIP and what it can edit.
 
 ## Review your first plan
 
 1. Extract the download. On **Windows**, run `redline.exe` (unsigned). On **Linux**, run `chmod +x redline && ./redline` or install the desktop launcher with `sh packaging/install-linux.sh`.
-2. Choose **Open plan** or drop a PDF or SVG onto the window. Press **C** and drag a cloud around the area you want changed. Press **N** and click the edge of the cloud to attach a note. Press Enter to save.
-3. Press **Ctrl S** to export a silent review. Open `START-HERE.md` in the ZIP to see the sheet, note and coordinates for your cloud.
+2. Choose **Open plan** or drop a PDF or SVG onto the window. Press **N** for MLeader. Drag from the feature you want changed to a clear spot for the text. Type the correction and press **Enter**.
+3. Choose **Prompt** to export a review and copy instructions containing the saved ZIP path. Paste them into your agent. **Export** or **Ctrl S** saves the ZIP without changing the clipboard.
 4. For a narrated review, install **FFmpeg** with libx264 and AAC. Put it on your PATH or beside Redline. On Windows, you can use `winget install Gyan.FFmpeg`. Press **Ctrl R**, talk through another change and choose **Finish**.
 
 Linux uses Wayland or X11, the XDG FileChooser portal for the picker, and PipeWire with PulseAudio compatibility or ALSA for recording. FFmpeg is optional for silent reviews.
 
-![Recording a kitchen island revision on the fictional Calloway Residence plan set](docs/review.png)
+![An MLeader points to the requested floor outlet on A-101](docs/review.png)
 
 ## Navigate and mark up a plan
 
@@ -43,13 +43,15 @@ Plans open in **continuous view**. Scroll through the stack and draw on any visi
 | Duplicate or delete | **Ctrl** drag a mark to copy it, or press **Delete** to remove the selected mark |
 | Draw | **P** pen, **M** highlighter, **A** arrow, **R** rectangle, **O** ellipse, **C** revision cloud |
 | Snap lines and arrows to 45° increments, draw squares and circles | Hold **Shift** while drawing |
-| Add a note | Press **N**, then click a mark to annotate it or blank space for a pin |
+| Create an MLeader | Press **N** and drag from target to text, or click for an automatic landing |
+| Add arrows to the same callout | After saving the text, **Shift** click each additional target with MLeader active |
+| Edit a callout or attach a note to a mark | Press **N** and click the existing mark |
 | Save a note or insert a line break | Enter or Shift Enter |
 | Point temporarily or erase | **L** pointer, **E** eraser, **Alt** drag to erase with any tool selected |
 | Undo or redo on this sheet | **Ctrl Z** or **Ctrl Shift Z** |
 | Show all shortcuts | **?** |
 
-Each drawing tool remembers its toolbar color and width during the session. Hover over a mark to preview its note. One undo restores an entire eraser drag or a cleared sheet. Zoom in to draw tighter scallops around small details. In **Marks**, jump to a mark, edit its note or delete it. Clear the text to remove just the note.
+Each drawing tool remembers its toolbar color and width during the session. Hover over a mark to preview its note. One undo restores an entire eraser drag or a cleared sheet. Zoom in to draw tighter scallops around small details. In **Marks**, jump to a mark, edit its note or delete it. Clear the text to remove a note attached to a shape. Delete an MLeader to remove its text and arrows together. Old numbered pins reopen as MLeaders with their original targets and text.
 
 For example, zoom into the kitchen on the floor plan and **Shift** click the electrical sheet to check the same area. Matching uses relative sheet coordinates and works best when the drawings share a layout.
 
@@ -57,7 +59,7 @@ Search reads PDF outline titles and sheet labels. For TSDraft plots without desc
 
 ## Record and hand off
 
-1. For a silent review, choose **Export review** or **Ctrl S**. For narration, choose **Record** or **Ctrl R**, wait for the timer, and check the microphone meter.
+1. For a silent review, choose **Export** or **Ctrl S**. For narration, choose **Record** or **Ctrl R**, wait for the timer, and check the microphone meter.
 2. Navigate and annotate while speaking. Space pauses or resumes the audio clock. Changes made while paused land at the same timestamp. The recording shows the drawing viewport and pointer. Desktop notifications, other apps, the toolbars and note editor stay outside it.
 3. Choose **Finish**. Redline reconstructs the video and creates a ZIP in your Documents/Redline folder, falling back to your home directory. Choose another folder in Review settings or launch with `--output DIRECTORY`.
 4. Play the recording from the result window. Choose **Copy agent prompt** and paste it into an agent that can read the ZIP, such as one running in T3 Code. On a different machine, transfer the ZIP and point the agent at its new location.

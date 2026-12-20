@@ -18,7 +18,7 @@ pub enum Gesture {
     Draw,
     Laser,
     Erase,
-    Pin(Point),
+    Leader(Mark),
 }
 
 impl State {
@@ -132,7 +132,6 @@ impl State {
     fn make_mark(&self, p: Point) -> Mark {
         let projection = self.projection();
         let width = match self.tool {
-            Tool::Note => 2.35,
             Tool::Highlight => WIDTHS[self.width] * 6.,
             _ => WIDTHS[self.width],
         } / projection.scale;
@@ -154,14 +153,19 @@ impl State {
     }
 
     pub fn submit_note(&mut self) {
-        let Dialog::Note(mut mark) = self.dialog.clone() else {
-            return;
-        };
         let text = self.input.text.trim().to_string();
-        if text.is_empty() && (mark.tool == Tool::Note || mark.note.is_empty()) {
+        if text.is_empty()
+            && matches!(&self.dialog, Dialog::Note(m) if m.tool == Tool::MLeader || m.note.is_empty())
+        {
             return;
         }
+        let Dialog::Note(mut mark) = std::mem::take(&mut self.dialog) else {
+            return;
+        };
         let id = mark.id;
+        if mark.tool == Tool::MLeader {
+            self.selected = Some(id);
+        }
         if id == self.doc.next_id {
             self.doc.next_id += 1;
             mark.note = text;
@@ -300,6 +304,24 @@ impl State {
                 self.start_edit(p, copy);
                 return;
             }
+            if self.tool == Tool::MLeader
+                && mods.shift
+                && let Some(mark) = self
+                    .doc
+                    .board
+                    .page()
+                    .marks
+                    .iter()
+                    .find(|m| Some(m.id) == self.selected && m.tool == Tool::MLeader)
+            {
+                let mut updated = mark.clone();
+                updated.points.push(p);
+                let original = mark.clone();
+                self.history().replaced(original, updated.clone());
+                self.change(Change::Replace(updated));
+                self.save();
+                return;
+            }
             self.selected = None;
             self.gesture = match self.tool {
                 Tool::Pan | Tool::Eraser | Tool::Select => unreachable!(),
@@ -307,7 +329,7 @@ impl State {
                     self.change(Change::Pointer(p));
                     Gesture::Laser
                 }
-                Tool::Note => Gesture::Pin(p),
+                Tool::MLeader => Gesture::Leader(self.make_mark(p)),
                 _ => {
                     let index = self.doc.board.page().marks.len();
                     let mark = self.make_mark(p);
@@ -392,20 +414,30 @@ impl State {
                     self.finish_erase(d.cancelled());
                 }
             }
-            Gesture::Pin(at) if up && !d.cancelled() => {
-                let at = *at;
-                let hit = self
-                    .doc
-                    .board
-                    .page()
-                    .marks
-                    .iter()
-                    .rev()
-                    .find(|m| m.hit(at, 3., projection))
-                    .cloned();
-                self.note(hit.unwrap_or_else(|| self.make_mark(at)), tx);
+            Gesture::Leader(mark) => {
+                mark.extend(p);
+                if up && !d.cancelled() {
+                    let mut mark = mark.clone();
+                    let at = mark.points[0];
+                    if distance(at, p) * projection.scale < 3. {
+                        if let Some(hit) = self
+                            .doc
+                            .board
+                            .page()
+                            .marks
+                            .iter()
+                            .rev()
+                            .find(|m| m.hit(at, 3., projection))
+                        {
+                            mark = hit.clone();
+                        } else {
+                            mark.points.truncate(1);
+                            mark.default_elbow(self.paper());
+                        }
+                    }
+                    self.note(mark, tx);
+                }
             }
-            Gesture::Pin(_) => {}
         }
         if up {
             self.gesture = Gesture::None;
@@ -455,7 +487,7 @@ pub fn on_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
         Key::Command('z') => s.undo(e.mods.shift),
         Key::Command('y') => s.undo(true),
         Key::Command('g') => s.jump(tx),
-        Key::Command('s') | Key::Command('e') => s.package(),
+        Key::Command('s') | Key::Command('e') => s.package(false),
         Key::Command('r') => s.toggle(),
         Key::Command('0') => s.fit(),
         Key::Command('+') | Key::Command('=') => s.zoom_center(1.25),

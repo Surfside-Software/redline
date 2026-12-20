@@ -58,10 +58,12 @@ pub fn read(root: &Path, plan: &Plan) -> Result<Option<Board>, String> {
                 })
         });
     if valid {
-        // Before clouds recorded their drawing zoom, only the saved view was available.
+        // Upgrade single-point note pins and clouds saved before drawing zoom was recorded.
         for layer in &mut board.layers {
             for mark in &mut layer.marks {
-                if mark.tool == Tool::Cloud {
+                if mark.tool == Tool::MLeader && mark.points.len() == 1 {
+                    mark.default_elbow(plan.sheets[layer.page - 1].size);
+                } else if mark.tool == Tool::Cloud {
                     mark.cloud_zoom.get_or_insert(layer.view.zoom);
                 }
             }

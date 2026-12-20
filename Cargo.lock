@@ -3022,10 +3022,11 @@ dependencies = [
 
 [[package]]
 name = "redline"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "chrono",
  "dirs",
+ "kurbo",
  "lopdf",
  "open",
  "pdfium-bundled",
@@ -3037,6 +3038,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "tempfile",
+ "ttf-parser",
  "winresource",
  "zip",
 ]

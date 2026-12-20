@@ -4,7 +4,7 @@ use pdfium_render::prelude::{
     PdfRenderConfig, Pdfium, PdfiumError, PdfiumInternalError,
 };
 use resvg::{
-    tiny_skia::{Color, IntSize, Pixmap, Transform},
+    tiny_skia::{Color, Pixmap, Transform},
     usvg,
 };
 use serde::{Deserialize, Serialize};
@@ -306,6 +306,7 @@ impl Plan {
         {
             return Err("Invalid render region.".into());
         }
+        let mut pix = Pixmap::new(w, h).ok_or("Image too large")?;
         match &self.format {
             Format::Pdf(file) => {
                 let _guard = PDF_ACCESS.lock().map_err(|_| "PDF renderer stopped")?;
@@ -314,16 +315,20 @@ impl Plan {
                 let config = PdfRenderConfig::new()
                     .set_fixed_size(fw as i32, fh as i32)
                     .set_origin(-(x as i32), -(y as i32))
+                    .set_reverse_byte_order(true)
                     .limit_render_image_cache_size(true);
-                let mut bitmap = PdfBitmap::empty(w as i32, h as i32, PdfBitmapFormat::BGRA)
-                    .map_err(|e| e.to_string())?;
+                // Render RGBA directly into the owned pixmap. The bitmap borrows its buffer.
+                let mut bitmap = PdfBitmap::from_bytes(
+                    w as i32,
+                    h as i32,
+                    PdfBitmapFormat::BGRA,
+                    pix.data_mut(),
+                )
+                .map_err(|e| e.to_string())?;
                 page.render_into_bitmap_with_config(&mut bitmap, &config)
                     .map_err(|e| e.to_string())?;
-                Pixmap::from_vec(bitmap.as_rgba_bytes(), IntSize::from_wh(w, h).unwrap())
-                    .ok_or_else(|| "PDFium returned an invalid bitmap.".into())
             }
             Format::Svg(tree) => {
-                let mut pix = Pixmap::new(w, h).ok_or("Image too large")?;
                 pix.fill(Color::WHITE);
                 let transform = Transform::from_row(
                     fw as f32 / sheet.size[0],
@@ -334,9 +339,9 @@ impl Plan {
                     -(y as f32),
                 );
                 resvg::render(tree, transform, &mut pix.as_mut());
-                Ok(pix)
             }
         }
+        Ok(pix)
     }
 }
 

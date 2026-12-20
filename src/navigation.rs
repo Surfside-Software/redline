@@ -127,9 +127,6 @@ impl State {
             self.switch_page(page, matched);
         }
     }
-    pub fn visit(&mut self, page: usize) {
-        self.switch_page(page, false);
-    }
     pub fn switch_page(&mut self, page: usize, matched: bool) {
         if self.gesture != Gesture::None || !(1..=self.doc.plan.sheets.len()).contains(&page) {
             return;

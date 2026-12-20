@@ -16,7 +16,8 @@ pub enum Tool {
     Box,
     Oval,
     Cloud,
-    Note,
+    #[serde(rename = "mleader", alias = "note")]
+    MLeader,
     Eraser,
 }
 impl Tool {
@@ -30,7 +31,7 @@ impl Tool {
         Self::Box,
         Self::Oval,
         Self::Cloud,
-        Self::Note,
+        Self::MLeader,
         Self::Eraser,
     ];
     pub fn label(self) -> &'static str {
@@ -44,7 +45,7 @@ impl Tool {
             Self::Box => "Rectangle",
             Self::Oval => "Ellipse",
             Self::Cloud => "Revision cloud",
-            Self::Note => "Note",
+            Self::MLeader => "MLeader",
             Self::Eraser => "Eraser",
         }
     }
@@ -59,7 +60,7 @@ impl Tool {
             Self::Box => "R",
             Self::Oval => "O",
             Self::Cloud => "C",
-            Self::Note => "N",
+            Self::MLeader => "N",
             Self::Eraser => "E",
         }
     }
@@ -122,58 +123,21 @@ impl Mark {
         let width = self.width;
         let a = self.points[0];
         let b = *self.points.last().unwrap();
-        let [x0, y0, x1, y1] = self.bounds();
+        let [x0, y0] = [a[0].min(b[0]), a[1].min(b[1])];
+        let [x1, y1] = [a[0].max(b[0]), a[1].max(b[1])];
         let paths = match self.tool {
             Tool::Box => vec![vec![[x0, y0], [x1, y0], [x1, y1], [x0, y1], [x0, y0]]],
             Tool::Oval => vec![ellipse(
                 [(x0 + x1) / 2., (y0 + y1) / 2.],
                 [(x1 - x0) / 2., (y1 - y0) / 2.],
             )],
-            Tool::Arrow => {
-                let dx = b[0] - a[0];
-                let dy = b[1] - a[1];
-                let length = dx.hypot(dy);
-                if length < f32::EPSILON {
-                    return Geometry {
-                        width,
-                        paths: vec![vec![a, b]],
-                    };
-                }
-                let scale = (5. * self.width / length).min(0.45);
-                let wing = |sign: f32| {
-                    [
-                        b[0] - scale * (dx + sign * 0.55 * dy),
-                        b[1] - scale * (dy - sign * 0.55 * dx),
-                    ]
-                };
-                vec![vec![a, b], vec![wing(-1.), b, wing(1.)]]
-            }
+            Tool::Arrow => arrow(a, b, width).into(),
             Tool::Cloud => return self.cloud(view, [x0, y0, x1, y1]),
-            Tool::Note => {
-                // A numbered pin. Its text travels in the PDF comment and the package index.
-                let digits = self.id.to_string();
-                let u = self.width;
-                let radius = u * (5.8 + (digits.len() - 1) as f32 * 2.1);
-                let mut paths = vec![ellipse(a, [radius, radius])];
-                let segments = [(0, 1), (1, 2), (2, 3), (3, 4), (4, 5), (5, 0), (5, 2)];
-                let masks = [63, 6, 91, 79, 102, 109, 125, 7, 127, 111];
-                for (i, digit) in digits.bytes().enumerate() {
-                    let mask = masks[(digit - b'0') as usize];
-                    let x = a[0] + (i as f32 - (digits.len() - 1) as f32 / 2.) * 4.4 * u;
-                    let grid = [
-                        [-1.4, -2.7],
-                        [1.4, -2.7],
-                        [1.4, 0.],
-                        [1.4, 2.7],
-                        [-1.4, 2.7],
-                        [-1.4, 0.],
-                    ]
-                    .map(|[dx, dy]| [x + dx * u, a[1] + dy * u]);
-                    for (j, (a, b)) in segments.into_iter().enumerate() {
-                        if mask & (1 << j) != 0 {
-                            paths.push(vec![grid[a], grid[b]]);
-                        }
-                    }
+            Tool::MLeader if self.points.len() >= 2 => {
+                let elbow = self.points[1];
+                let mut paths = vec![vec![elbow, self.landing()]];
+                for &tip in self.points[..1].iter().chain(&self.points[2..]) {
+                    paths.extend(arrow(elbow, tip, width));
                 }
                 paths
             }
@@ -238,12 +202,10 @@ impl Mark {
 
     pub fn hit(&self, p: Point, pixels: f32, view: Projection) -> bool {
         let tolerance = pixels / view.scale;
-        if self.tool == Tool::Note && distance(self.points[0], p) < self.width * 6. + tolerance {
+        if self.tool == Tool::MLeader && self.hit_text(p, tolerance) {
             return true;
         }
-        let ink = self.geometry(Some(view));
-        let reach = ink.width * 0.5 + tolerance;
-        ink.paths.iter().any(|path| {
+        let touches = |path: &[Point], reach: f32| {
             path.windows(2).any(|s| {
                 let (a, b) = (s[0], s[1]);
                 let dx = b[0] - a[0];
@@ -251,10 +213,30 @@ impl Mark {
                 let t = (((p[0] - a[0]) * dx + (p[1] - a[1]) * dy)
                     / (dx * dx + dy * dy).max(f32::EPSILON))
                 .clamp(0., 1.);
-                distance([a[0] + dx * t, a[1] + dy * t], p) <= reach
+                (a[0] + dx * t - p[0]).powi(2) + (a[1] + dy * t - p[1]).powi(2) <= reach * reach
             })
-        })
+        };
+        if matches!(self.tool, Tool::Pen | Tool::Highlight) && self.points.len() > 1 {
+            return touches(&self.points, self.width * 0.5 + tolerance);
+        }
+        let ink = self.geometry(Some(view));
+        ink.paths
+            .iter()
+            .any(|path| touches(path, ink.width * 0.5 + tolerance))
     }
+}
+
+fn arrow(a: Point, b: Point, width: f32) -> [Vec<Point>; 2] {
+    let dx = b[0] - a[0];
+    let dy = b[1] - a[1];
+    let scale = (5. * width / dx.hypot(dy).max(f32::EPSILON)).min(0.45);
+    let wing = |sign: f32| {
+        [
+            b[0] - scale * (dx + sign * 0.55 * dy),
+            b[1] - scale * (dy - sign * 0.55 * dx),
+        ]
+    };
+    [vec![a, b], vec![wing(-1.), b, wing(1.)]]
 }
 
 fn ellipse([x, y]: Point, [rx, ry]: Point) -> Vec<Point> {

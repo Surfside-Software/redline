@@ -169,7 +169,7 @@ fn recording(s: &State, compact: bool) -> El {
     } else if s.busy() {
         let status = match s.encoding {
             Some(p @ 0..=99) => format!("Encoding video  {p}%"),
-            _ if s.loading.is_some() => "Opening plan…".into(),
+            _ if s.loading.is_busy() => "Opening plan…".into(),
             _ => "Packaging review…".into(),
         };
         let mut block = col().w(166.).gap(7.).child(label(status, 13., 590., WHITE));
@@ -199,18 +199,22 @@ fn recording(s: &State, compact: bool) -> El {
             .child(el().size(10., 10.).radius(6.).fill(c(0xff4d61)))
             .child(label("Record", 13., 600., WHITE)),
         )
-        .child(button(
-            "export",
-            if s.take.is_some() && s.include_take {
-                "Export with video"
+        .child(
+            button("export", "Export", &EXPORT, false, true, |s, _| {
+                s.package(false)
+            })
+            .help(if s.take.is_some() && s.include_take {
+                "Export with video  ·  Ctrl S"
             } else {
-                "Export review"
-            },
-            &EXPORT,
-            true,
-            true,
-            |s, _| s.package(),
-        ))
+                "Export review  ·  Ctrl S"
+            }),
+        )
+        .child(
+            button("export-prompt", "Prompt", &COPY, true, true, |s, _| {
+                s.package(true)
+            })
+            .help("Export review and copy an agent prompt with the ZIP path"),
+        )
     }
 }
 
@@ -222,14 +226,7 @@ fn header(s: &State, w: f32) -> El {
         .px(if compact { 12. } else { 18. })
         .gap(14.)
         .fill(c(PANEL));
-    let mut brand = row()
-        .items_center()
-        .gap(7.)
-        .child(symbol(&LOGO, 30., 0xff415b));
-    if !compact {
-        brand = brand.child(label("Redline", 19., 730., WHITE));
-    }
-    head = head.child(brand).child(divider()).child(
+    head = head.child(symbol(&LOGO, 30., WHITE)).child(
         action(
             "open",
             "Open PDF or SVG  ·  Ctrl O",
@@ -411,7 +408,7 @@ fn footer(s: &State, w: f32) -> El {
         "Drag to pan · Release Space to return"
     } else if s.export.is_some() {
         "Creating review package…"
-    } else if s.loading.is_some() {
+    } else if s.loading.is_busy() {
         "Opening plan…"
     } else if let Some(session) = &s.session {
         match session.mic.state() {
@@ -429,7 +426,10 @@ fn footer(s: &State, w: f32) -> El {
             Tool::Pen => "Drag to draw",
             Tool::Highlight => "Drag to highlight",
             Tool::Arrow => "Drag toward the target",
-            Tool::Note => "Click to add or edit a note",
+            Tool::MLeader if s.selected.is_some() => {
+                "Shift+click to add a leader · Click text to edit"
+            }
+            Tool::MLeader => "Drag from target to text · Click a mark to edit",
             Tool::Eraser => "Click or drag across marks to erase",
             _ => "Drag between opposite corners",
         }
@@ -518,19 +518,18 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
             .key("window")
             .size(w, h)
             .fill(c(PANEL))
-            .on_drop_files(|s: &mut State, paths, tx| {
+            .on_drop_files(|s: &mut State, paths, _| {
                 if s.dialog == Dialog::None
                     && let Some(path) = paths.first()
                 {
-                    s.load(path.clone(), tx);
+                    s.load(path.clone());
                 }
             });
     if s.doc.0.is_none() {
         root = root
             .center()
             .gap(16.)
-            .child(symbol(&LOGO, 56., 0xff415b))
-            .child(label("Redline", 28., 730., WHITE))
+            .child(symbol(&LOGO, 64., WHITE))
             .child(label(
                 if s.busy() {
                     "Opening plan…"

@@ -12,6 +12,9 @@ pub fn handles(m: &Mark) -> Vec<Point> {
     if m.points.len() < 2 {
         return vec![];
     }
+    if m.tool == Tool::MLeader {
+        return m.points.clone();
+    }
     if m.tool == Tool::Arrow {
         return vec![m.points[0], m.points[m.points.len() - 1]];
     }
@@ -68,6 +71,10 @@ impl Transform {
         };
         let corners = handles(m);
         let a = corners[handle];
+        if m.tool == Tool::MLeader {
+            self.preview.points[handle] = p.clamp([a[0] + delta[0], a[1] + delta[1]]);
+            return;
+        }
         let arrow = m.tool == Tool::Arrow;
         let anchor = if arrow {
             corners[1 - handle]

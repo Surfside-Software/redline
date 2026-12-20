@@ -30,6 +30,11 @@ impl Session {
     }
 }
 
+pub struct Export {
+    pub updates: mpsc::Receiver<Update>,
+    pub copy_prompt: bool,
+}
+
 pub enum Update {
     Encoding(u8),
     Done(Result<Delivery, String>),
@@ -116,7 +121,7 @@ impl State {
         self.scratch = Some(session.dir);
         self.delivery = None;
         self.include_take = true;
-        self.package();
+        self.package(false);
         Ok(())
     }
 
@@ -145,7 +150,7 @@ impl State {
         }
     }
 
-    pub fn package(&mut self) {
+    pub fn package(&mut self, copy_prompt: bool) {
         if self.locked() {
             return;
         }
@@ -162,7 +167,10 @@ impl State {
             },
         };
         let (send, recv) = mpsc::channel();
-        self.export = Some(recv);
+        self.export = Some(Export {
+            updates: recv,
+            copy_prompt,
+        });
         self.copied = false;
         std::thread::spawn(move || {
             let result = job.run(|percent| {
@@ -172,7 +180,7 @@ impl State {
         });
     }
 
-    pub fn poll_recording(&mut self) -> bool {
+    pub fn poll_recording(&mut self, tx: &mut rune::Tx) -> bool {
         if let Some(session) = &mut self.session {
             let display = session.display();
             match &display.0 {
@@ -202,7 +210,7 @@ impl State {
         if let Some(job) = &self.export {
             let mut changed = false;
             let result = loop {
-                match job.try_recv() {
+                match job.updates.try_recv() {
                     Err(mpsc::TryRecvError::Empty) => return changed,
                     Err(_) => break Err("The export worker stopped.".into()),
                     Ok(Update::Encoding(p)) => {
@@ -212,6 +220,7 @@ impl State {
                     Ok(Update::Done(v)) => break v,
                 }
             };
+            let copy_prompt = job.copy_prompt;
             self.export = None;
             self.encoding = None;
             match result {
@@ -223,6 +232,9 @@ impl State {
                     }
                     eprintln!("Review saved to {}", delivery.path.display());
                     self.doc.edited_since_export = false;
+                    if copy_prompt {
+                        delivery.copy_prompt(tx);
+                    }
                     self.delivery = Some(delivery);
                     self.dialog = Dialog::Delivery;
                 }

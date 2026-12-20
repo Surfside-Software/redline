@@ -68,7 +68,6 @@ impl Board {
         self.active_page = page;
         let layer = &mut self.layers[page - 1];
         match change {
-            Change::Visit => self.cursor = None,
             Change::SinglePage(single) => self.single_page = *single,
             Change::HideMarks(hidden) => self.hidden = *hidden,
             Change::Replace(mark) => {
@@ -113,7 +112,6 @@ impl Board {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "snake_case", tag = "type", content = "data")]
 pub enum Change {
-    Visit,
     View(View),
     Pointer(Point),
     HidePointer,

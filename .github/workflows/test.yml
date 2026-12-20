@@ -45,10 +45,10 @@ jobs:
       - if: inputs.portable
         shell: bash
         run: |
-          mkdir -p dist/assets dist/docs
+          mkdir -p dist/assets
           cp -R assets/notices dist/assets/
           cp LICENSE README.md RESEARCH.md dist/
-          cp docs/review.png docs/demo.webp dist/docs/
+          sed -i "s|(docs/|(https://raw.githubusercontent.com/Surfside-Software/redline/$GITHUB_SHA/docs/|g" dist/README.md
           if [[ "$RUNNER_OS" == Windows ]]; then
             cp target/release/redline.exe dist/
           else

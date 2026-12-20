@@ -10,7 +10,7 @@ use std::{
     collections::HashMap,
     fmt::Write as _,
     fs,
-    io::{self, Write},
+    io::{self, BufWriter, Write},
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -22,15 +22,21 @@ pub struct Take {
     pub timeline: Timeline,
 }
 
+fn write_json(writer: impl Write, value: &impl serde::Serialize) -> io::Result<()> {
+    let mut out = BufWriter::new(writer);
+    serde_json::to_writer(&mut out, value)?;
+    out.flush()
+}
+
 impl Take {
     // Keep recovery material until a complete handoff exists, even if FFmpeg fails.
     pub fn preserve(&self, plan: &Plan, name: &str, board: &Board) -> io::Result<()> {
         fs::write(self.dir.join(plan.source_name()), &plan.source)?;
-        serde_json::to_writer(
+        write_json(
             fs::File::create(self.dir.join("review.json"))?,
             &Review::new(plan, name, board, Some(&self.timeline)),
         )?;
-        serde_json::to_writer(
+        write_json(
             fs::File::create(self.dir.join("timeline.json"))?,
             &self.timeline,
         )?;
@@ -52,6 +58,34 @@ pub struct Delivery {
     pub warning: Option<String>,
     pub video: bool,
     pub count: usize,
+}
+
+impl Delivery {
+    pub fn copy_prompt(&self, tx: &mut rune::Tx) {
+        let video = if self.video {
+            " Watch review.mp4 with audio."
+        } else {
+            ""
+        };
+        let prompt = format!(
+            "Unpack the Redline review at \"{}\" and read START-HERE.md.{video} Match the source revision, apply the final redlines in review.json to the project, and verify the changes. Flag anything unclear.",
+            self.path.display()
+        );
+        let path = self.path.clone();
+        tx.copy_then(prompt, move |s: &mut crate::State, result, _| {
+            if s.dialog == crate::Dialog::Delivery
+                && s.delivery.as_ref().is_some_and(|d| d.path == path)
+            {
+                s.copied = result.is_ok();
+                if result.is_err() {
+                    s.error(format!(
+                        "Could not copy the prompt. Review saved to {}",
+                        path.display()
+                    ));
+                }
+            }
+        });
+    }
 }
 
 pub fn suggested_name(name: &str) -> String {
@@ -174,7 +208,9 @@ fn guide(
             let s = &plan.sheets[layer.page - 1];
             writeln!(out, "### Page {}\n", sheet_name(s)).unwrap();
             for m in &layer.marks {
-                let [x, y] = if m.tool == crate::ink::Tool::Arrow {
+                let [x, y] = if m.tool == crate::Tool::MLeader {
+                    m.points[0]
+                } else if m.tool == crate::Tool::Arrow {
                     *m.points.last().expect("arrow tip")
                 } else {
                     let [x0, y0, x1, y1] = m.bounds();
@@ -218,7 +254,7 @@ fn guide(
             out.push('\n');
         }
     }
-    out.push_str("## Coordinates\n\nPages are numbered from 1 in source order. The displayed sheet origin is top left, x right, y down. Marks are independent of zoom and pan. The index gives arrow tips, note anchors and the bounding-box centers of other marks. `final_state.layers` contains the exact points and stroke widths. Arrows run from tail to tip. Shape endpoints are opposite corners. Notes use a single anchor.\n");
+    out.push_str("## Coordinates\n\nPages are numbered from 1 in source order. The displayed sheet origin is top left, x right, y down. Marks are independent of zoom and pan. The index gives arrow tips, first MLeader targets and the bounding-box centers of other marks. `final_state.layers` contains the exact points and stroke widths. Arrows run from tail to tip. Shape endpoints are opposite corners. MLeader points are the first target, the shared elbow, then any additional targets.\n");
     if plan.is_pdf() {
         out.push_str("\nUnits are displayed PDF points. For each sheet, `to_pdf = [a,b,c,d,e,f]` maps a point to PDF user space as `(a*x + c*y + e, b*x + d*y + f)` including rotation and cropping.\n");
     } else {
@@ -263,7 +299,8 @@ impl Job {
                 .map_err(|e| format!("Cannot save the recording files. {e}"))?;
         }
         fs::create_dir_all(&self.folder).map_err(|e| format!("Cannot open review folder. {e}"))?;
-        let mut temp = NamedTempFile::new_in(&self.folder)
+        let folder = std::path::absolute(&self.folder).map_err(|e| e.to_string())?;
+        let mut temp = NamedTempFile::new_in(&folder)
             .map_err(|e| format!("Choose a writable folder in Settings. {e}"))?;
         if let Some(take) = unencoded {
             progress(0);
@@ -272,7 +309,7 @@ impl Job {
         let warning = self.write(temp.as_file_mut()).map_err(|e| e.to_string())?;
         temp.as_file().sync_all().map_err(|e| e.to_string())?;
         let suggested = suggested_name(&self.name);
-        let mut path = self.folder.join(&suggested);
+        let mut path = folder.join(&suggested);
         let mut n = 1;
         loop {
             match temp.persist_noclobber(&path) {
@@ -280,9 +317,7 @@ impl Job {
                 Err(e) if e.error.kind() == io::ErrorKind::AlreadyExists => {
                     temp = e.file;
                     n += 1;
-                    path = self
-                        .folder
-                        .join(format!("{} ({n}).zip", suggested.trim_end_matches(".zip")));
+                    path = folder.join(format!("{} ({n}).zip", suggested.trim_end_matches(".zip")));
                 }
                 Err(e) => return Err(e.to_string()),
             }
@@ -345,7 +380,7 @@ impl Job {
         )?;
         if let Some(take) = &self.take {
             entry(&mut zip, "timeline.json", true)?;
-            serde_json::to_writer(&mut zip, &take.timeline)?;
+            write_json(&mut zip, &take.timeline)?;
             entry(&mut zip, "review.mp4", false)?;
             io::copy(&mut fs::File::open(take.dir.join("review.mp4"))?, &mut zip)?;
         }

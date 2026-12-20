@@ -73,7 +73,6 @@ fn open(s: &mut State, path: &Path) {
 
 fn delivery(s: &State) -> El {
     let d = s.delivery.as_ref().expect("delivered review");
-    let path = d.path.display().to_string();
     let name = d.path.file_name().unwrap_or_default().to_string_lossy();
     let count = match d.count {
         1 => "1 mark".to_string(),
@@ -102,17 +101,40 @@ fn delivery(s: &State) -> El {
             .child(label("Play recording", 13., 550., INK)),
         );
     }
-    let location = path.clone();
-    contents.child(row().w_full().items_center().gap(9.)
-        .child(button("folder","Show folder",&FOLDER,false,true,move|s,_|{
-            if let Some(parent)=Path::new(&location).parent(){open(s,parent);}
-        }))
-        .child(gap())
-        .child(button("prompt",if s.copied{"Prompt copied"}else{"Copy agent prompt"},if s.copied{&CHECK}else{&COPY},true,true,move|s,tx|{
-            let watch=if s.delivery.as_ref().is_some_and(|d|d.video){" Watch review.mp4 with audio and use the recording index to locate each request."}else{""};
-            tx.copy(format!("Unpack the Redline review at \"{path}\" and read START-HERE.md.{watch} Match the source to the project revision and use review.json for the final sheet coordinates and notes. Summarize the requested changes by sheet and flag ambiguous or conflicting instructions before editing."));
-            s.copied=true;
-        })))
+    let location = d.path.clone();
+    contents.child(
+        row()
+            .w_full()
+            .items_center()
+            .gap(9.)
+            .child(button(
+                "folder",
+                "Show folder",
+                &FOLDER,
+                false,
+                true,
+                move |s, _| {
+                    if let Some(parent) = location.parent() {
+                        open(s, parent);
+                    }
+                },
+            ))
+            .child(gap())
+            .child(button(
+                "prompt",
+                if s.copied {
+                    "Prompt copied"
+                } else {
+                    "Copy agent prompt"
+                },
+                if s.copied { &CHECK } else { &COPY },
+                true,
+                true,
+                move |s, tx| {
+                    s.delivery.as_ref().unwrap().copy_prompt(tx);
+                },
+            )),
+    )
 }
 
 fn shortcuts(h: f32) -> El {
@@ -154,7 +176,11 @@ fn shortcuts(h: f32) -> El {
             "R    /    O    /    C",
             "Rectangle    /    Ellipse    /    Cloud",
         ),
-        ("N    /    E", "Note    /    Eraser"),
+        ("N    /    E", "MLeader    /    Eraser"),
+        (
+            "Shift + click in MLeader",
+            "Add another target to the callout",
+        ),
         (
             "Ctrl Z    /    Ctrl Shift Z",
             "Undo    /    Redo on this sheet",
@@ -334,13 +360,13 @@ pub fn view(s: &State, w: f32, h: f32) -> El {
         Dialog::None => return el(),
         Dialog::Note(mark) => {
             let new = mark.note.is_empty();
-            let title = if mark.tool==Tool::Note {
-                format!("{} note #{}", if new { "Add" } else { "Edit" }, mark.id)
+            let title = if mark.tool==Tool::MLeader {
+                format!("{} MLeader #{}", if new { "Add" } else { "Edit" }, mark.id)
             }else{
                 format!("{} #{} · {}",mark.tool.label(),mark.id, if new{"Add note"}else{"Edit note"})
             };
             let blank=s.input.text.trim().is_empty();
-            let remove=!new && blank && mark.tool!=Tool::Note;
+            let remove=!new && blank && mark.tool!=Tool::MLeader;
             panel(&title, icons::tool(mark.tool), ACCENT)
                 .child(
                     field().child(
@@ -410,7 +436,7 @@ pub fn view(s: &State, w: f32, h: f32) -> El {
                 .child(action("discard", "Close without saving",true,|_,tx| tx.close_window())
                     .px(8.).h(34.).child(label("Close without saving",13.,550.,INK)))
                 .child(gap())
-                .child(button("save-review","Export review",&EXPORT,true,true, |s,_| {s.dismiss();s.package();}))),
+                .child(button("save-review","Export review",&EXPORT,true,true, |s,_| {s.dismiss();s.package(false);}))),
         Dialog::Close => {
             if s.session.is_some() {
                 panel("Recording in progress", &MIC, ACCENT)

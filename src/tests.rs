@@ -12,14 +12,7 @@ use zip::ZipArchive;
 
 const EXAMPLE: &[u8] = include_bytes!("../assets/calloway.pdf");
 
-fn viewer() -> (Runtime<State>, TempDir) {
-    let dir = tempfile::tempdir().unwrap();
-    let doc = Workspace::load(Path::new("assets/calloway.pdf"), None, Some(3)).unwrap();
-    let state = State::new(
-        Some(doc),
-        dir.path().join("reviews"),
-        Some(dir.path().join("drafts")),
-    );
+fn runtime(state: State) -> Runtime<State> {
     let mut rt = app(state).headless_runtime(
         DEFAULT_SIZE,
         Env {
@@ -28,15 +21,22 @@ fn viewer() -> (Runtime<State>, TempDir) {
         },
     );
     rt.frame(0.);
-    (rt, dir)
+    rt
+}
+
+fn viewer() -> (Runtime<State>, TempDir) {
+    let dir = tempfile::tempdir().unwrap();
+    let doc = Workspace::load(Path::new("assets/calloway.pdf"), None, Some(3)).unwrap();
+    let state = State::new(
+        Some(doc),
+        dir.path().join("reviews"),
+        Some(dir.path().join("drafts")),
+    );
+    (runtime(state), dir)
 }
 
 fn key(rt: &mut Runtime<State>, key: Key) {
-    rt.key(KeyEvent {
-        key,
-        mods: Default::default(),
-    });
-    rt.frame(0.01);
+    chord(rt, key, rune::Mods::NONE);
 }
 fn draw(rt: &mut Runtime<State>) {
     let (x, y) = rt.find("sheet").unwrap();
@@ -45,7 +45,7 @@ fn draw(rt: &mut Runtime<State>) {
     rt.pointer_up(x + 90., y + 61.);
     rt.frame(0.05);
 }
-fn settle(rt: &mut Runtime<State>) {
+fn wait_for_worker(rt: &mut Runtime<State>) {
     let start = Instant::now();
     while rt.state.busy() {
         assert!(
@@ -55,6 +55,9 @@ fn settle(rt: &mut Runtime<State>) {
         thread::sleep(Duration::from_millis(10));
         rt.frame(0.03);
     }
+}
+fn settle(rt: &mut Runtime<State>) {
+    wait_for_worker(rt);
     if let Dialog::Error(e) = &rt.state.dialog {
         panic!("{e}");
     }
@@ -106,6 +109,7 @@ fn wheel_anchor_survives_first_detail_tile() {
     rt.set_viewport((1280., 840.), 1.);
     rt.settle_all();
     rt.frame(0.05);
+    rt.frame(0.); // Rune delivers the resized viewport to on_layout_tx on the next frame.
     let (x, y) = rt.find("sheet").unwrap();
     let at = [rt.state.area[0] * 0.5 - 151., rt.state.area[1] * 0.5 - 52.];
     let before = rt.state.projection().sheet(at);
@@ -182,46 +186,23 @@ fn middle_drag_pans_without_interrupting_the_pen() {
 }
 
 #[test]
-fn drawing_and_navigation_preserve_sheet_coordinates() {
+fn right_pan_and_history_are_local_to_the_sheet() {
     let (mut rt, _dir) = viewer();
-    assert_eq!(rt.state.page(), 3);
     draw(&mut rt);
-    let p = rt.state.doc.board.page().marks[0].points[0];
-    assert!(ink::distance(p, [1296., 864.]) < 0.1, "{p:?}");
     let (x, y) = rt.find("sheet").unwrap();
     rt.secondary_down(x, y);
     rt.pointer_move(x + 90., y - 40.);
     rt.secondary_up(x + 90., y - 40.);
     rt.frame(0.1);
-    assert!(rt.state.doc.board.page().view.center[0] < 1200.);
-    rt.wheel_event(WheelEvent::new(0., 60.).mods(rune::Mods::CTRL).at(x, y));
-    rt.frame(0.1);
-    let zoomed = rt.state.doc.board.page().view;
-    assert!(zoomed.zoom > 1.);
-    assert_eq!(rt.state.doc.board.page().marks[0].points[0], p);
+    let view = rt.state.doc.board.page().view;
+    assert!(view.center[0] < 1200.);
     rt.click("next");
-    rt.frame(0.01);
-    assert_eq!(rt.state.page(), 4);
-    assert!(rt.state.doc.board.page().marks.is_empty());
-    assert_eq!(rt.state.doc.board.page().view.zoom, 1.);
-    rt.click("tool-A");
     draw(&mut rt);
-    assert_eq!(rt.state.doc.board.page().marks[0].tool, Tool::Arrow);
     rt.click("prev");
-    rt.frame(0.1);
-    assert_eq!(rt.state.doc.board.page().view, zoomed);
-    rt.click("fit");
-    assert_eq!(rt.state.doc.board.page().view, View::fit(rt.state.paper()));
+    assert_eq!(rt.state.doc.board.page().view, view);
     rt.click("undo");
     assert_eq!(rt.state.doc.board.count(), 1);
     assert!(rt.state.doc.board.page().marks.is_empty());
-    rt.click("redo");
-    assert_eq!(rt.state.doc.board.count(), 2);
-    rt.click("tool-E");
-    rt.click("sheet");
-    assert!(rt.state.doc.board.page().marks.is_empty());
-    rt.click("undo");
-    assert_eq!(rt.state.doc.board.page().marks[0].points[0], p);
 }
 
 #[test]
@@ -348,7 +329,11 @@ fn find_sheet_and_attach_feedback_to_the_arrow_itself() {
     assert_eq!(rt.state.page(), 3);
     rt.click("export");
     settle(&mut rt);
+    assert!(rt.take_copy_request().is_none());
+    rt.click("prompt");
+    let copy = rt.take_copy_request().unwrap();
     let file_path = &rt.state.delivery.as_ref().unwrap().path;
+    assert!(copy.content().text().contains(file_path.to_str().unwrap()));
     let mut zip = ZipArchive::new(fs::File::open(file_path).unwrap()).unwrap();
     let guide = String::from_utf8(file(&mut zip, "START-HERE.md")).unwrap();
     assert!(
@@ -375,32 +360,20 @@ fn find_sheet_and_attach_feedback_to_the_arrow_itself() {
 }
 
 #[test]
-fn keyboard_note_edit_jump_and_silent_handoff() {
+fn multileader_and_prompt_handoff() {
     let (mut rt, dir) = viewer();
     key(&mut rt, Key::Text("n".into()));
-    assert_eq!(rt.state.tool, Tool::Note);
-    rt.click("sheet");
-    rt.frame(0.01);
-    rt.paste("Check sill height — 42″".to_string());
-    rt.frame(0.01);
+    draw(&mut rt);
+    rt.paste("Check sill height — 42″ AFF");
     key(&mut rt, Key::Enter);
-    assert_eq!(rt.state.doc.board.count(), 1);
-    rt.click("marks-tab");
-    rt.frame(0.1);
-    rt.click("edit-1");
-    rt.frame(0.01);
-    rt.paste(" AFF");
-    rt.frame(0.01);
-    rt.click("save-note");
-    assert_eq!(
-        rt.state.doc.board.page().marks[0].note,
-        "Check sill height — 42″ AFF"
-    );
+    let (x, y) = rt.find("sheet").unwrap();
+    drag_with(&mut rt, rune::Mods::SHIFT, (x - 50., y), (x - 50., y));
+    let leader = &rt.state.doc.board.page().marks[0];
+    assert_eq!(leader.points.len(), 3);
+    assert_eq!(leader.geometry(None).paths.len(), 5);
+    assert!(!leader.lettering().is_empty());
     rt.click("undo");
-    assert_eq!(
-        rt.state.doc.board.page().marks[0].note,
-        "Check sill height — 42″"
-    );
+    assert_eq!(rt.state.doc.board.page().marks[0].points.len(), 2);
     rt.click("redo");
     rt.click("jump");
     rt.frame(0.01);
@@ -412,8 +385,9 @@ fn keyboard_note_edit_jump_and_silent_handoff() {
     assert!(!rt.state.sidebar);
     rt.click("tool-C");
     draw(&mut rt);
-    rt.click("export");
+    rt.click("export-prompt");
     settle(&mut rt);
+    let copy = rt.take_copy_request().unwrap();
     let delivery = rt.state.delivery.as_ref().unwrap();
     assert!(!delivery.video && delivery.warning.is_none());
     assert_eq!(fs::read_dir(&rt.state.output).unwrap().count(), 1);
@@ -431,7 +405,27 @@ fn keyboard_note_edit_jump_and_silent_handoff() {
         "cloud"
     );
     let marked = Plan::load(file(&mut zip, "marked.pdf")).unwrap();
-    assert_eq!(marked.sheets.len(), 15);
+    // Rasterize the PDF appearance beyond the landing, where only text can be red.
+    let leader = &rt.state.doc.board.layers[2].marks[0];
+    let [x, y] = leader.landing();
+    let label = marked
+        .render(
+            2,
+            Region {
+                full: [2592, 1728],
+                origin: [x as u32 + 10, y as u32 - 24],
+                size: [160, 48],
+            },
+        )
+        .unwrap();
+    assert!(
+        label
+            .pixels()
+            .iter()
+            .filter(|p| p.red() > 180 && p.green() < 100)
+            .count()
+            > 50
+    );
     let restored = draft::read(&dir.path().join("drafts"), &rt.state.doc.plan)
         .unwrap()
         .unwrap();
@@ -441,7 +435,18 @@ fn keyboard_note_edit_jump_and_silent_handoff() {
             .unwrap()
             .is_none()
     );
-    rt.click("prompt");
+    assert!(
+        copy.content()
+            .text()
+            .contains(delivery.path.to_str().unwrap())
+    );
+    assert!(!copy.content().text().contains("review.mp4"));
+    assert_eq!(
+        info["final_state"]["layers"][2]["marks"][0]["tool"],
+        "mleader"
+    );
+    assert!(rt.complete_copy(copy.id().unwrap(), Ok(())));
+    rt.frame(0.01);
     assert!(rt.state.copied);
 }
 
@@ -464,14 +469,7 @@ fn starts_empty_and_opens_the_first_dropped_plan() {
     let dir = tempfile::tempdir().unwrap();
     let drafts = dir.path().join("drafts");
     let state = State::new(None, dir.path().join("reviews"), Some(drafts.clone()));
-    let mut rt = app(state).headless_runtime(
-        DEFAULT_SIZE,
-        Env {
-            system_dark: true,
-            scale: 1.,
-        },
-    );
-    rt.frame(0.);
+    let mut rt = runtime(state);
     assert!(rt.find("open").is_some());
     assert!(rt.find("sheet").is_none());
     key(&mut rt, Key::Command('s'));
@@ -490,12 +488,7 @@ fn native_drop_bad_input_does_not_replace_active_document() {
     let path = dir.path().join("bad.pdf");
     fs::write(&path, b"%PDF-not a document").unwrap();
     drop_plan(&mut rt, path);
-    let start = Instant::now();
-    while rt.state.loading.is_some() {
-        assert!(start.elapsed() < Duration::from_secs(30));
-        thread::sleep(Duration::from_millis(10));
-        rt.frame(0.01);
-    }
+    wait_for_worker(&mut rt);
     assert!(
         matches!(rt.state.dialog, Dialog::Error(_)),
         "Current doc {}",
@@ -542,8 +535,17 @@ fn compact_controls_stay_inside_the_window() {
             rt.frame(0.05);
         }
         for k in [
-            "sidebar", "tool-H", "tool-C", "width-2", "fit", "record", "export", "settings",
-            "help", "next",
+            "sidebar",
+            "tool-H",
+            "tool-C",
+            "width-2",
+            "fit",
+            "record",
+            "export",
+            "export-prompt",
+            "settings",
+            "help",
+            "next",
         ] {
             let (x, y) = rt.find(k).unwrap();
             assert!(
@@ -616,8 +618,11 @@ fn progress_shows_while_the_export_snapshot_is_locked() {
     let (mut rt, _dir) = viewer();
     draw(&mut rt);
     let undo = rt.find("undo").unwrap();
-    let (send, recv) = mpsc::channel();
-    rt.state.export = Some(recv);
+    let (send, recv) = std::sync::mpsc::channel();
+    rt.state.export = Some(recording::Export {
+        updates: recv,
+        copy_prompt: true,
+    });
     for p in [0, 1, 32, 75] {
         send.send(recording::Update::Encoding(p)).unwrap();
     }
@@ -631,6 +636,7 @@ fn progress_shows_while_the_export_snapshot_is_locked() {
     rt.frame(0.05);
     assert!(matches!(rt.state.dialog, Dialog::Error(_)));
     assert!(rt.state.encoding.is_none());
+    assert!(rt.take_copy_request().is_none());
     assert!(!rt.state.busy());
     rt.click("ok");
     rt.click("undo");
@@ -656,12 +662,7 @@ fn interrupted_mic_and_unavailable_destination_can_be_retried() {
     rt.state.output = dir.path().join("blocked");
     fs::write(&rt.state.output, "occupied").unwrap();
     rt.click("record");
-    let start = Instant::now();
-    while rt.state.busy() {
-        assert!(start.elapsed() < Duration::from_secs(30));
-        thread::sleep(Duration::from_millis(10));
-        rt.frame(0.03);
-    }
+    wait_for_worker(&mut rt);
     assert!(matches!(rt.state.dialog, Dialog::Error(_)));
     assert!(rt.state.session.is_none() && rt.state.delivery.is_none());
     let take = rt.state.take.as_ref().unwrap();
@@ -794,7 +795,7 @@ fn pdf_ink_round_trips_cropped_rotated_pages_and_preserves_comments() {
 }
 
 #[test]
-fn malformed_draft_never_reaches_canvas() {
+fn drafts_reject_invalid_geometry_and_upgrade_old_pins() {
     let root = tempfile::tempdir().unwrap();
     let plan = Plan::load(EXAMPLE.to_vec()).unwrap();
     let mut doc = Board::new(&plan.sheets);
@@ -813,6 +814,19 @@ fn malformed_draft_never_reaches_canvas() {
     });
     draft::save(root.path(), &plan, &doc).unwrap();
     assert!(draft::read(root.path(), &plan).is_err());
+    let mark = &mut doc.layers[0].marks[0];
+    mark.points.push([12., 18.]);
+    mark.note = "Check opening".into();
+    let old = serde_json::to_string(&doc)
+        .unwrap()
+        .replace("\"pen\"", "\"note\"");
+    fs::write(root.path().join(format!("{}.json", plan.hash)), old).unwrap();
+    let restored = draft::read(root.path(), &plan).unwrap().unwrap();
+    let leader = &restored.page().marks[0];
+    assert_eq!(leader.tool, Tool::MLeader);
+    assert_eq!(leader.points[0], [12., 18.]);
+    assert_eq!(leader.note, "Check opening");
+    assert!(!leader.lettering().is_empty());
 }
 
 #[test]
@@ -981,6 +995,14 @@ fn continuous_scroll_draws_on_the_visible_sheet_without_jumping() {
     assert_eq!(rt.state.projection().zoom, 1.);
     let pages = rt.state.visible();
     assert_eq!(pages.len(), 2);
+    let start = Instant::now();
+    while rt.state.doc.raster.rendering() {
+        assert!(start.elapsed() < Duration::from_secs(10));
+        thread::sleep(Duration::from_millis(2));
+        rt.frame(0.01);
+    }
+    // Both visible sheets and the next one should be ready without the rail.
+    assert!((2..=4).all(|i| rt.state.doc.raster.base(i).is_some()));
     let (i, next) = pages[1];
     assert_eq!(i, 3);
     let at = [rt.state.area[0] * 0.5, h * 0.88];

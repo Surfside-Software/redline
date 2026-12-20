@@ -30,9 +30,9 @@ fn background(plan: &Plan, index: usize, p: Projection, dst: &mut Pixmap) -> Res
     Ok(())
 }
 
-fn overlay(dst: &mut Pixmap, board: &Board, index: usize, p: Projection) {
+fn overlay(dst: &mut Pixmap, marks: &[crate::Mark], cursor: Option<crate::Point>, p: Projection) {
     let mut paint = Paint::default();
-    for mark in board.layers[index].marks.iter().filter(|_| !board.hidden) {
+    for mark in marks {
         let [r, g, b] = mark.rgb;
         paint.set_color_rgba8(r, g, b, mark.alpha());
         let ink = mark.geometry(Some(p));
@@ -55,10 +55,31 @@ fn overlay(dst: &mut Pixmap, board: &Board, index: usize, p: Projection) {
         if let Some(path) = path.finish() {
             dst.stroke_path(&path, &paint, &stroke, Transform::identity(), None);
         }
+        if mark.tool == crate::Tool::MLeader {
+            let mut text = PathBuilder::new();
+            for contour in mark.lettering() {
+                for (i, point) in contour.into_iter().enumerate() {
+                    let [x, y] = p.screen(point);
+                    if i == 0 {
+                        text.move_to(x, y);
+                    } else {
+                        text.line_to(x, y);
+                    }
+                }
+                text.close();
+            }
+            if let Some(path) = text.finish() {
+                dst.fill_path(
+                    &path,
+                    &paint,
+                    FillRule::Winding,
+                    Transform::identity(),
+                    None,
+                );
+            }
+        }
     }
-    if index == board.index()
-        && let Some(point) = board.cursor
-    {
+    if let Some(point) = cursor {
         let [x, y] = p.screen(point);
         for (radius, rgba) in [
             (15., [0, 114, 227, 52]),
@@ -78,10 +99,7 @@ pub fn preview(plan: &Plan, board: &Board, page: usize) -> Result<Vec<u8>, Strin
     let region = crate::document::Region::fit(size, 2400);
     let mut pix = plan.render(page - 1, region)?;
     let p = crate::view::View::fit(size).project(size, region.size.map(|v| v as f32));
-    let mut state = Board::new(&plan.sheets);
-    state.active_page = page;
-    state.layers[page - 1] = board.layers[page - 1].clone();
-    overlay(&mut pix, &state, page - 1, p);
+    overlay(&mut pix, &board.layers[page - 1].marks, None, p);
     pix.encode_png().map_err(|e| e.to_string())
 }
 
@@ -122,7 +140,13 @@ fn replay(
             }
             output.data_mut().copy_from_slice(base.data());
             for (index, p) in pages.into_iter().rev() {
-                overlay(&mut output, &board, index, p);
+                let marks = if board.hidden {
+                    &[][..]
+                } else {
+                    &board.layers[index].marks
+                };
+                let cursor = board.cursor.filter(|_| index == board.index());
+                overlay(&mut output, marks, cursor, p);
             }
         }
         sink.write_all(output.data())

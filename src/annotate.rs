@@ -14,13 +14,14 @@ fn numbers(values: impl IntoIterator<Item = f32>) -> Object {
 fn annotation(doc: &mut Document, sheet: &Sheet, mark: &Mark) -> Object {
     let [a, b, c, d, e, f] = sheet.to_pdf.expect("PDF transform");
     let mut paths = mark.geometry(None).paths;
+    let mut text = mark.lettering();
     let mut rect = [
         f32::INFINITY,
         f32::INFINITY,
         f32::NEG_INFINITY,
         f32::NEG_INFINITY,
     ];
-    for point in paths.iter_mut().flatten() {
+    for point in paths.iter_mut().chain(&mut text).flatten() {
         let [x, y] = *point;
         *point = [a * x + c * y + e, b * x + d * y + f];
         for i in 0..2 {
@@ -43,8 +44,20 @@ fn annotation(doc: &mut Document, sheet: &Sheet, mark: &Mark) -> Object {
         }
         ink.push(numbers(path.into_iter().flatten()));
     }
-    content.push_str("S Q\n");
-    // Explicit appearances keep arrows, revision clouds and numbered pins identical
+    content.push_str("S\n");
+    if !text.is_empty() {
+        writeln!(content, "{r:.5} {g:.5} {b:.5} rg").unwrap();
+        for contour in text {
+            for (i, [x, y]) in contour.into_iter().enumerate() {
+                let op = if i == 0 { 'm' } else { 'l' };
+                writeln!(content, "{:.5} {:.5} {op}", x - x0, y - y0).unwrap();
+            }
+            content.push_str("h\n");
+        }
+        content.push_str("f\n");
+    }
+    content.push_str("Q\n");
+    // Explicit appearances keep arrows, revision clouds and leader text identical
     // across readers. InkList preserves editable path coordinates in PDF user space.
     let form = doc.add_object(Stream::new(
         dictionary! {
@@ -74,9 +87,6 @@ fn annotation(doc: &mut Document, sheet: &Sheet, mark: &Mark) -> Object {
 pub fn annotated_pdf(plan: &Plan, board: &Board) -> Result<Vec<u8>, String> {
     if !plan.is_pdf() {
         return Err("Expected a PDF plan.".into());
-    }
-    if board.count() == 0 {
-        return Ok(plan.source.to_vec());
     }
     let mut doc = Document::load_mem(&plan.source).map_err(|e| e.to_string())?;
     if doc.is_encrypted() {
