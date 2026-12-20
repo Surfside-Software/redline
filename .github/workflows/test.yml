@@ -94,8 +94,9 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $test = $build | ConvertFrom-Json | Where-Object { $_.profile.test -and $_.executable }
           Copy-Item $test.executable dist/redline-tests.exe
-          Copy-Item (Get-Command ffprobe.exe).Source "$env:RUNNER_TEMP/ffprobe.exe"
-          $env:PATH = "$env:RUNNER_TEMP;$env:SystemRoot\System32"
+          # Chocolatey's ffprobe shim needs its original location.
+          $env:REDLINE_TEST_FFPROBE = (Get-Command ffprobe.exe).Source
+          $env:PATH = "$env:SystemRoot\System32"
           if (Get-Command ffmpeg.exe -ErrorAction SilentlyContinue) { throw "Unexpected system FFmpeg" }
           Get-FileHash dist/ffmpeg.exe
           ./dist/redline-tests.exe --include-ignored

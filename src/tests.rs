@@ -931,12 +931,17 @@ fn narrated_review() {
     assert_eq!(replay, rt.state.doc.board);
     let movie = rt.state.output.join("check.mp4");
     fs::write(&movie, file(&mut zip, "review.mp4")).unwrap();
-    let probe = std::process::Command::new("ffprobe")
+    let ffprobe = std::env::var_os("REDLINE_TEST_FFPROBE").unwrap_or_else(|| "ffprobe".into());
+    let probe = std::process::Command::new(ffprobe)
         .args(["-v", "error", "-of", "json", "-show_streams"])
         .arg(&movie)
         .output()
         .unwrap();
-    assert!(probe.status.success());
+    assert!(
+        probe.status.success(),
+        "{}",
+        String::from_utf8_lossy(&probe.stderr)
+    );
     let info: serde_json::Value = serde_json::from_slice(&probe.stdout).unwrap();
     let streams = info["streams"].as_array().unwrap();
     assert_eq!(streams.len(), 2);
