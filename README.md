@@ -2,7 +2,7 @@
 
 **Talk your agent through a drawing.** Mark up a PDF or SVG while you explain the changes. Redline puts the original plan, your marks and a narrated replay in one ZIP. It runs locally on Windows and Linux.
 
-[**Download for Windows x64**](https://github.com/Surfside-Software/redline/releases/latest/download/Redline-Windows-x64.zip) · [**Download for Linux x64**](https://github.com/Surfside-Software/redline/releases/latest/download/Redline-Linux-x64.zip) · [Release notes and checksums](https://github.com/Surfside-Software/redline/releases/latest)
+[**Install for Windows x64**](https://github.com/Surfside-Software/redline/releases/latest/download/Redline-Setup.exe) · [**Download for Linux x64**](https://github.com/Surfside-Software/redline/releases/latest/download/Redline-Linux-x64.zip) · [Release notes and checksums](https://github.com/Surfside-Software/redline/releases/latest)
 
 [![Redline demo. The reviewer circles the wrong outlet, undoes it, then marks the outlet left of the sink and requests a six-inch move.](docs/demo.webp)](https://github.com/Surfside-Software/redline/releases/download/v0.2.0/Redline.mp4)
 
@@ -12,12 +12,14 @@ The v0.2 demo uses AI-generated voices and illustrates an agent reading the revi
 
 ## Review your first plan
 
-1. Extract the download. On **Windows**, run `redline.exe` (unsigned). On **Linux**, run `chmod +x redline && ./redline` or install the desktop launcher with `sh packaging/install-linux.sh`.
+1. On **Windows**, run `Redline-Setup.exe` once, then open **Redline** from the Start menu. The installer is unsigned. On **Linux**, extract the ZIP and run `chmod +x redline && ./redline` or install the desktop launcher with `sh packaging/install-linux.sh`.
 2. Choose **Open plan** or drop a PDF or SVG onto the window. Press **N** for MLeader. Drag from the feature you want changed to a clear spot for the text. Type the correction and press **Enter**.
 3. Choose **Prompt** to export a review and copy instructions containing the saved ZIP path. Paste them into your agent. **Export** or **Ctrl S** saves the ZIP without changing the clipboard.
 4. For a narrated review, press **Ctrl R**, wait for the timer, talk through another change and choose **Finish**.
 
-The **Windows** ZIP includes the recording encoder. Keep `ffmpeg.exe` beside `redline.exe`. If recording cannot start because the encoder is missing or damaged, extract the full ZIP again. The bundled FFmpeg is limited to Redline’s recording formats. Its license is in `assets/notices/ffmpeg` and its source and build script are in `Redline-Encoder-Source.tar.gz` on the same release.
+The **Windows installer** puts Redline, FFmpeg and the supporting files in `%LOCALAPPDATA%\Programs\Redline` for your account. No administrator access is required. Once Redline opens from Start, you can delete the installer and any old portable copy. Keep any plans or exports you saved in that folder. Re-run Setup to repair the installation or use **Settings → Apps → Installed apps** to uninstall.
+
+If you prefer the [portable Windows ZIP](https://github.com/Surfside-Software/redline/releases/latest/download/Redline-Windows-x64.zip), extract the entire folder and keep `ffmpeg.exe` beside `redline.exe`. The bundled FFmpeg is limited to Redline’s recording formats. Its license is in `assets/notices/ffmpeg` and its source and build script are in `Redline-Encoder-Source.tar.gz` on the same release.
 
 Linux uses Wayland or X11, the XDG FileChooser portal for the picker, and PipeWire with PulseAudio compatibility or ALSA for recording. For narration on Linux or a build from source, install FFmpeg with libx264 and AAC on PATH or beside Redline. Silent reviews work without it.
 
@@ -25,9 +27,9 @@ Linux uses Wayland or X11, the XDG FileChooser portal for the picker, and PipeWi
 
 ## Automatic updates
 
-Keep opening the same executable or desktop shortcut. Update-enabled Windows and Linux x64 builds check GitHub Releases in the background while Redline is open. After a successful check, Redline waits 24 hours before checking again. The next launch uses the newest verified download. Redline never restarts an open review, and no service runs after you close it. The update request sends no plan names, drawings, audio or review data.
+Keep opening Redline from the Start menu, desktop shortcut or portable folder. Update-enabled Windows and Linux x64 builds check GitHub Releases in the background while Redline is open. After a successful check, Redline waits 24 hours before checking again. The next launch uses the newest verified download. Redline never restarts an open review, and no service runs after you close it. The update request sends no plan names, drawings, audio or review data.
 
-The original download stays in place. Redline stores versions under `Redline/updates` in your local application data folder. If a new version fails verification or exits before drawing its first frame, Redline tries the previous working version. Windows updates include their own FFmpeg. On Linux, put FFmpeg on PATH so every version can find it.
+Redline keeps the installed or portable copy as a fallback. Redline stores versions under `Redline/updates` in your local application data folder. If a new version fails verification or exits before drawing its first frame, Redline tries the previous working version. Windows updates include their own FFmpeg. On Linux, put FFmpeg on PATH so every version can find it.
 
 Versions through 0.4.1 need one manual upgrade to an update-enabled download. Builds from source skip updates unless built with a release public key. See [signing updates](packaging/updates.md) for release instructions.
 
