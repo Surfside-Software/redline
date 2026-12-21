@@ -8,9 +8,9 @@ use std::{
     fs::{self, File},
     io::{self, Read},
     path::{Path, PathBuf},
-    process::Command,
+    process::{Child, Command},
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 use zip::read::{ExtractOptions, SymlinkExtractAction, ZipArchive};
 
@@ -83,9 +83,36 @@ fn lock_file(path: PathBuf) -> io::Result<File> {
 }
 
 fn shared(dir: &Path) -> io::Result<File> {
-    let file = lock_file(dir.join("in-use"))?;
+    let file = lock_file(dir.with_added_extension("in-use"))?;
     file.try_lock_shared()?;
     Ok(file)
+}
+
+fn wait_for_start(mut child: Child, dir: &Path, lease: File, timeout: Duration) -> Result<()> {
+    let ready = dir.join("ready");
+    let start = Instant::now();
+    while !ready.exists() {
+        if let Some(status) = child.try_wait()? {
+            // Never reopen a window after the user closed it normally.
+            if status.success() || ready.exists() {
+                return Ok(());
+            }
+            return Err("Update failed to start".into());
+        }
+        if start.elapsed() >= timeout {
+            // A running review has its own shared lock, even without a marker.
+            drop(lease);
+            let guard = lock_file(dir.with_added_extension("in-use"))?;
+            if guard.try_lock().is_err() || ready.exists() {
+                return Ok(());
+            }
+            child.kill()?;
+            child.wait()?;
+            return Err("Update timed out before its first frame".into());
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+    Ok(())
 }
 
 impl Updates {
@@ -133,7 +160,7 @@ impl Updates {
 
     pub fn forward(&self) -> bool {
         // A staged binary must never launch itself, even if a release was mislabeled.
-        if let Ok(exe) = env::current_exe()
+        if let Ok(exe) = env::current_exe().and_then(fs::canonicalize)
             && let Ok(root) = self.root.canonicalize()
             && exe.parent().and_then(Path::parent) == Some(root.as_path())
         {
@@ -144,8 +171,10 @@ impl Updates {
                 break;
             }
             let dir = self.root.join(version.to_string());
-            if !dir.join("failed").exists() {
-                if self.launch(&dir, &version).is_ok() {
+            if !dir.join("failed").exists()
+                && let Ok(lease) = shared(&dir)
+            {
+                if self.launch(&dir, &version, lease).is_ok() {
                     return true;
                 }
                 let _ = fs::write(dir.join("failed"), []);
@@ -154,42 +183,33 @@ impl Updates {
         false
     }
 
-    fn launch(&self, dir: &Path, version: &Version) -> Result<()> {
-        let _lease = shared(dir)?;
+    fn launch(&self, dir: &Path, version: &Version, lease: File) -> Result<()> {
         let release = self.manifest(&fs::read(dir.join("manifest"))?)?;
         if release.version != *version {
             return Err("Wrong update version".into());
         }
         release.verify_files(dir)?;
-        let mut child = Command::new(dir.join(APP))
+        let child = Command::new(dir.join(APP))
             .args(env::args_os().skip(1))
             .spawn()?;
-        // Only the first launch needs confirmation from the first drawn frame.
-        let ready = dir.join("ready");
-        while !ready.exists() {
-            if child.try_wait()?.is_some() {
-                if !ready.exists() {
-                    return Err("Update failed to start".into());
-                }
-                break;
-            }
-            thread::sleep(Duration::from_millis(50));
-        }
-        Ok(())
+        wait_for_start(child, dir, lease, Duration::from_secs(90))
     }
 
     pub fn start(self) {
+        // Hold the shared lock from the first frame through the entire session,
+        // including if a full disk prevents writing the ready marker.
+        let dir = self.root.join(self.current.to_string());
+        let lease = if dir.is_dir() {
+            let Ok(lease) = shared(&dir) else { return };
+            let _ = fs::write(dir.join("ready"), []);
+            Some(lease)
+        } else {
+            None
+        };
         let _ = thread::Builder::new()
             .name("updates".into())
             .spawn(move || {
-                let dir = self.root.join(self.current.to_string());
-                let _lease = if dir.is_dir() {
-                    let Ok(lease) = shared(&dir) else { return };
-                    let _ = fs::write(dir.join("ready"), []);
-                    Some(lease)
-                } else {
-                    None
-                };
+                let _lease = lease;
                 loop {
                     let delay = self.check().unwrap_or(RETRY);
                     thread::sleep(delay);
@@ -208,15 +228,13 @@ impl Updates {
                 }
                 continue;
             }
-            if let Ok(file) = lock_file(dir.join("in-use"))
+            if let Ok(file) = lock_file(dir.with_added_extension("in-use"))
                 && file.try_lock().is_ok()
             {
-                // Move out of the launch path before releasing the Windows file handle.
-                let retired = self.root.join("retired");
-                let _ = fs::remove_dir_all(&retired);
-                if fs::rename(&dir, &retired).is_ok() {
+                // The lock is outside the tree so Windows can remove the directory.
+                if fs::remove_dir_all(&dir).is_ok() {
                     drop(file);
-                    let _ = fs::remove_dir_all(retired);
+                    let _ = fs::remove_file(dir.with_added_extension("in-use"));
                 }
             }
         }
@@ -236,7 +254,14 @@ impl Updates {
         self.prune();
         let agent: ureq::Agent = ureq::Agent::config_builder()
             .https_only(true)
-            .timeout_global(Some(Duration::from_secs(300)))
+            .tls_config(
+                ureq::tls::TlsConfig::builder()
+                    .root_certs(ureq::tls::RootCerts::PlatformVerifier)
+                    .build(),
+            )
+            .timeout_connect(Some(Duration::from_secs(20)))
+            .timeout_per_read(Some(Duration::from_secs(60)))
+            .timeout_global(Some(Duration::from_secs(60)))
             .build()
             .into();
         let data = agent
@@ -247,7 +272,12 @@ impl Updates {
             .limit(4096)
             .read_to_vec()?;
         self.stage(&data, |url, file| {
-            let mut response = agent.get(url).call()?;
+            let mut response = agent
+                .get(url)
+                .config()
+                .timeout_global(Some(Duration::from_secs(3600)))
+                .build()
+                .call()?;
             let mut body = response.body_mut().with_config().limit(128 << 20).reader();
             io::copy(&mut body, file)?;
             Ok(())
@@ -263,9 +293,22 @@ impl Updates {
     ) -> Result<()> {
         let release = self.manifest(data)?;
         let version = &release.version;
-        if *version <= self.current || self.versions().first().is_some_and(|v| v >= version) {
+        let destination = self.root.join(version.to_string());
+        if *version <= self.current || self.versions().first().is_some_and(|v| v > version) {
             return Ok(());
         }
+        // Retry a damaged or failed version on the next check, without ever
+        // accepting an older release or disturbing a session using its files.
+        let repair = if destination.exists() {
+            if !destination.join("failed").exists() {
+                return Ok(());
+            }
+            let guard = lock_file(destination.with_added_extension("in-use"))?;
+            guard.try_lock()?;
+            Some(guard)
+        } else {
+            None
+        };
         let url = format!("{RELEASES}/download/v{version}/{PACKAGE}.zip");
         // The process can exit mid-download. Only this worker holds check.lock.
         let staging = self.root.join("staging");
@@ -288,7 +331,19 @@ impl Updates {
             fs::set_permissions(dir.join(APP), fs::Permissions::from_mode(0o755))?;
         }
         fs::write(dir.join("manifest"), data)?;
-        fs::rename(dir, self.root.join(version.to_string()))?;
+        if repair.is_some() {
+            fs::remove_dir_all(&destination)?;
+        }
+        // A Windows scanner can briefly hold the extracted executable open.
+        for attempt in 0.. {
+            match fs::rename(&dir, &destination) {
+                Ok(()) => break,
+                Err(e) if attempt < 5 && e.kind() == io::ErrorKind::PermissionDenied => {
+                    thread::sleep(Duration::from_millis(300))
+                }
+                Err(e) => return Err(e.into()),
+            }
+        }
         let _ = fs::remove_dir_all(staging);
         Ok(())
     }
@@ -390,6 +445,12 @@ mod tests {
         .unwrap();
         assert!(!updates.forward());
         assert!(dir.join("failed").exists());
+        let session = shared(&dir).unwrap();
+        assert!(updates.stage(&data, |_, _| panic!()).is_err());
+        drop(session);
+        updates.stage(&data, |_, f| Ok(f.write_all(&zip)?)).unwrap();
+        assert!(!dir.join("failed").exists());
+        updates.manifest(&data).unwrap().verify_files(&dir).unwrap();
     }
 
     #[test]
@@ -412,6 +473,42 @@ mod tests {
         assert!(tmp.path().join("1.1.0").exists());
         fs::write(tmp.path().join("checked"), []).unwrap();
         assert!(updates.check().unwrap() > RETRY);
+    }
+
+    #[test]
+    fn first_launch_handles_failure_timeout_and_success() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("1.1.0");
+        fs::create_dir(&dir).unwrap();
+        let run = |args: &[&str], timeout| {
+            let child = Command::new(args[0])
+                .args(&args[1..])
+                .current_dir(&dir)
+                .spawn()
+                .unwrap();
+            wait_for_start(child, &dir, shared(&dir).unwrap(), timeout)
+        };
+        #[cfg(windows)]
+        let (fail, hang, start) = (
+            &["cmd.exe", "/d", "/c", "exit", "1"][..],
+            &["ping.exe", "-n", "10", "127.0.0.1"][..],
+            &["cmd.exe", "/d", "/c", "mkdir", "ready"][..],
+        );
+        #[cfg(not(windows))]
+        let (fail, hang, start) = (
+            &["sh", "-c", "exit 1"][..],
+            &["sleep", "10"][..],
+            &["touch", "ready"][..],
+        );
+        assert!(run(fail, Duration::from_secs(10)).is_err());
+        assert!(
+            run(hang, Duration::ZERO)
+                .unwrap_err()
+                .to_string()
+                .contains("timed out")
+        );
+        run(start, Duration::from_secs(10)).unwrap();
+        assert!(dir.join("ready").exists());
     }
 
     #[cfg(unix)]

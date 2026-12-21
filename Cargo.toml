@@ -21,7 +21,7 @@ sha2 = "0.11"
 hex = "0.4"
 aws-lc-rs = { version = "1", default-features = false, features = ["non-fips"] }
 semver = { version = "1", features = ["serde"] }
-ureq = { version = "3", default-features = false, features = ["rustls"] }
+ureq = { version = "3", default-features = false, features = ["rustls", "platform-verifier"] }
 zip = { version = "9.9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 tempfile = "3"
 open = "5"
