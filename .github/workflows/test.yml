@@ -43,6 +43,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     env:
+      REDLINE_UPDATE_PUBLIC_KEY: ${{ inputs.portable && vars.REDLINE_UPDATE_PUBLIC_KEY || '' }}
       PROFILE: ${{ inputs.portable && '--release' || '' }}
     steps:
       - uses: actions/checkout@v6
@@ -72,12 +73,13 @@ jobs:
           mkdir -p dist/assets
           cp -R assets/notices dist/assets/
           cp LICENSE README.md RESEARCH.md dist/
+          mkdir -p dist/packaging
+          cp packaging/updates.md dist/packaging/
           sed -i "s|(docs/|(https://raw.githubusercontent.com/Surfside-Software/redline/$GITHUB_SHA/docs/|g" dist/README.md
           if [[ "$RUNNER_OS" == Windows ]]; then
             cp target/release/redline.exe dist/
           else
             cp target/release/redline dist/
-            mkdir -p dist/packaging
             cp packaging/install-linux.sh dist/packaging/
             cp assets/redline.svg dist/assets/
           fi

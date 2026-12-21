@@ -15,6 +15,7 @@ mod recording;
 mod review;
 mod selection;
 mod ui;
+mod update;
 mod view;
 
 use document::{Plan, Point};
@@ -435,6 +436,14 @@ fn main() -> Result<(), String> {
             }
         }
     }
+    let mut updates = if headless {
+        None
+    } else {
+        update::Updates::new()
+    };
+    if updates.as_ref().is_some_and(update::Updates::forward) {
+        return Ok(());
+    }
     let data = dirs::data_local_dir()
         .unwrap_or_else(|| PathBuf::from("."))
         .join("Redline");
@@ -470,6 +479,11 @@ fn main() -> Result<(), String> {
     }
     app(state)
         .args(native_args)
+        .on_frame_drawn(move |_| {
+            if let Some(updates) = updates.take() {
+                updates.start();
+            }
+        })
         .on_close_request(|s, _| s.request_close())
         .on_close(|s, _| s.on_close())
         .run();

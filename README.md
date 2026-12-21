@@ -23,6 +23,14 @@ Linux uses Wayland or X11, the XDG FileChooser portal for the picker, and PipeWi
 
 ![An MLeader points to the requested floor outlet on A-101](docs/review.png)
 
+## Automatic updates
+
+Keep opening the same executable or desktop shortcut. Update-enabled Windows and Linux x64 builds check GitHub Releases in the background while Redline is open. After a successful check, Redline waits 24 hours before checking again. The next launch uses the newest verified download. Redline never restarts an open review, and no service runs after you close it. The update request sends no plan names, drawings, audio or review data.
+
+The original download stays in place. Redline stores versions under `Redline/updates` in your local application data folder. If a new version fails verification or exits before drawing its first frame, Redline tries the previous working version. Windows updates include their own FFmpeg. On Linux, put FFmpeg on PATH so every version can find it.
+
+Versions through 0.4.1 need one manual upgrade to an update-enabled download. Builds from source skip updates unless built with a release public key. See [signing updates](packaging/updates.md) for release instructions.
+
 ## Navigate and mark up a plan
 
 Use **Open** or drop a PDF or SVG onto the window. Reopening the same file restores your local marks, last sheet and view on each page. Redline identifies a revision by its contents, so a changed file starts clean even under the same name.
