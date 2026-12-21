@@ -7,13 +7,17 @@ on:
         description: Build optimized desktop downloads
         type: boolean
         default: true
+      installer_only:
+        description: Build only the Windows installer from the published ZIP for this Cargo version
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 jobs:
   encoder:
-    if: inputs.portable
+    if: inputs.portable && !inputs.installer_only
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v6
@@ -35,7 +39,7 @@ jobs:
 
   test:
     needs: encoder
-    if: ${{ !cancelled() && (!inputs.portable || needs.encoder.result == 'success') }}
+    if: ${{ !cancelled() && !inputs.installer_only && (!inputs.portable || needs.encoder.result == 'success') }}
     strategy:
       fail-fast: false
       matrix:
@@ -110,5 +114,46 @@ jobs:
         with:
           name: Redline-${{ runner.os }}-x64
           path: dist
+          if-no-files-found: error
+          retention-days: 30
+
+  installer:
+    needs: test
+    if: ${{ !cancelled() && (inputs.installer_only || (inputs.portable && needs.test.result == 'success')) }}
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+      - name: Read release version
+        run: |
+          $version = python -c "import tomllib; print(tomllib.load(open('Cargo.toml', 'rb'))['package']['version'])"
+          "APP_VERSION=$version" >> $env:GITHUB_ENV
+      - if: ${{ !inputs.installer_only }}
+        uses: actions/download-artifact@v7
+        with:
+          name: Redline-Windows-x64
+          path: dist
+      - if: inputs.installer_only
+        name: Verify and unpack published Windows download
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $zip = 'Redline-Windows-x64.zip'
+          gh release download "v$env:APP_VERSION" --pattern $zip
+          $release = gh release view "v$env:APP_VERSION" --json assets | ConvertFrom-Json
+          $asset = $release.assets | Where-Object name -eq $zip
+          if ($asset.digest -ne "sha256:$((Get-FileHash $zip).Hash)") { throw 'ZIP checksum mismatch' }
+          Expand-Archive $zip dist
+      - name: Build and test per-user installer
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (!(Test-Path $iscc)) { choco install innosetup --version=6.4.3 -y --no-progress }
+          & $iscc "/DAppVersion=$env:APP_VERSION" packaging\windows\redline.iss
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          ./packaging/windows/test-installer.ps1
+      - uses: actions/upload-artifact@v6
+        with:
+          name: Redline-Setup
+          path: setup/Redline-Setup.exe
           if-no-files-found: error
           retention-days: 30
